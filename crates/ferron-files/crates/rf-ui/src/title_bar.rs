@@ -1,4 +1,4 @@
-//! Window captions. The OS owns the Windows move loop, snap menu and button presses.
+//! Client-side window captions for Linux.
 
 use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions,
@@ -48,21 +48,20 @@ pub struct TitleBar {
     pub content: AnyElement,
 }
 
+const FERRON: WindowButtonLayout = WindowButtonLayout {
+    left: [Some(WindowButton::Close), Some(WindowButton::Minimize), Some(WindowButton::Maximize)],
+    right: [None; gpui::MAX_BUTTONS_PER_SIDE],
+};
+
 const STANDARD: WindowButtonLayout = WindowButtonLayout {
     left: [None; gpui::MAX_BUTTONS_PER_SIDE],
     right: [Some(WindowButton::Minimize), Some(WindowButton::Maximize), Some(WindowButton::Close)],
 };
 
 fn layout(window: &Window, cx: &App) -> Option<WindowButtonLayout> {
-    if cfg!(target_os = "macos") {
-        None
-    } else if cfg!(target_os = "linux") {
-        // A server-decorated window already has a full set of buttons.
-        matches!(window.window_decorations(), gpui::Decorations::Client { .. })
-            .then(|| cx.button_layout().unwrap_or(STANDARD))
-    } else {
-        Some(STANDARD)
-    }
+    // A server-decorated window already has a full set of buttons.
+    matches!(window.window_decorations(), gpui::Decorations::Client { .. })
+        .then(|| if cfg!(target_os = "linux") { FERRON } else { cx.button_layout().unwrap_or(STANDARD) })
 }
 
 fn visible(group: [Option<WindowButton>; gpui::MAX_BUTTONS_PER_SIDE], controls: WindowControls)
@@ -99,7 +98,15 @@ impl Surface {
             .w(caption::BUTTON).h_full().flex_shrink_0().justify_center()
             .window_control_area(area);
         let icon = Icon::new(icon).size(side);
-        let control = if button == WindowButton::Close {
+        let control = if cfg!(target_os = "linux") {
+            let fill = match button {
+                WindowButton::Close => 0xff5f57,
+                WindowButton::Minimize => 0xffbd2e,
+                WindowButton::Maximize => 0x28c840,
+            };
+            control.w(gpui::px(20.)).cursor_pointer().active(|s| s.opacity(0.65))
+                .child(gpui::div().size(gpui::px(12.)).rounded_full().bg(rgb(fill)))
+        } else if button == WindowButton::Close {
             use std::sync::LazyLock;
             static CLOSE: LazyLock<(Hsla, Hsla)> = LazyLock::new(|| {
                 (rgb(colors::CLOSE_HOVER).into(), rgb(colors::CLOSE_PRESSED).into())
@@ -155,16 +162,8 @@ impl RenderOnce for TitleBar {
             // The tabs sit against the bottom stroke, even over a clear material.
             bar = bar.border_b(BORDER).border_color(transparent_black());
         }
-        // Keep the empty leading strip draggable on Windows. Linux may put
-        // controls before the drag area and traffic lights stay physically left.
-        let mut start = caption::START;
-        if cfg!(target_os = "macos") {
-            bar = if window.is_layout_rtl() { bar.pr(caption::TRAFFIC_LIGHTS) } else { bar.pl(caption::TRAFFIC_LIGHTS) };
-            start = Pixels::ZERO;
-        } else if cfg!(target_os = "linux") {
-            bar = bar.pl(start);
-            start = Pixels::ZERO;
-        }
+        bar = bar.pl(caption::START);
+        let start = if cfg!(target_os = "linux") && layout.is_some() { gpui::px(8.) } else { Pixels::ZERO };
         let drag = h_flex().id("bar").h_full().flex_1().min_w_0()
             .pl(self.surface.drag_inset(start, window.is_fullscreen(), rem))
             .window_control_area(WindowControlArea::Drag);
@@ -177,7 +176,6 @@ impl RenderOnce for TitleBar {
         } else {
             drag
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut bar = movable(bar, window, cx);
         bar = bar.child(drag.child(self.content));
         if let Some(layout) = layout {
@@ -189,16 +187,13 @@ impl RenderOnce for TitleBar {
 
 // Only client-managed moves need a remembered press. A child that took the
 // press must keep its click even if the pointer travels a few pixels.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn movable(drag: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     struct Press {
         armed: bool,
-        #[cfg(target_os = "linux")]
         _layout: gpui::Subscription,
     }
     let press = window.use_state(cx, |_window, _| Press {
         armed: false,
-        #[cfg(target_os = "linux")]
         _layout: _window.observe_button_layout_changed(|window, _| window.refresh()),
     });
     drag.on_mouse_down_out(window.listener_for(&press, |press, _, _, _| press.armed = false))
@@ -214,10 +209,7 @@ fn movable(drag: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<D
         }))
         .on_click(|event, window, _| {
             if event.click_count() == 2 {
-                #[cfg(target_os = "linux")]
                 window.zoom_window();
-                #[cfg(target_os = "macos")]
-                window.titlebar_double_click();
             }
         })
 }
@@ -240,6 +232,8 @@ mod tests {
     #[test]
     fn unsupported_buttons_leave_no_holes_or_change_of_order() {
         let mut controls = WindowControls::default();
+        assert!(visible(FERRON.left, controls).eq([Close, Minimize, Maximize]));
+        assert!(visible(FERRON.right, controls).next().is_none());
         assert!(visible(STANDARD.left, controls).next().is_none());
         assert!(visible(STANDARD.right, controls).eq([Minimize, Maximize, Close]));
         controls.maximize = false;

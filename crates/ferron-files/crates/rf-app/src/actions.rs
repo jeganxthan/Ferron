@@ -132,7 +132,6 @@ gpui::actions!(
         CloseOtherTabs,
         CopyPathQuoted,
         OpenInIde,
-        ToggleTheme,
         CloseAllTabs,
         // (the two rows of a tab's menu as commands, so that a key can be given to them: issue 3950)
         CloseTabsToRight,
@@ -450,7 +449,6 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-y", Redo, f),
         KeyBinding::new("ctrl-shift-k", DuplicateTab, None),
         KeyBinding::new("ctrl-alt-c", CopyPathQuoted, f),
-        KeyBinding::new("ctrl-alt-t", ToggleTheme, None),
         KeyBinding::new("ctrl-shift-d", ToggleDualPane, None),
         KeyBinding::new("shift-f2", ComparePanes, None),
         KeyBinding::new("alt-f1", DrivePickerLeft, None),
@@ -528,7 +526,7 @@ fn bind_layout_shifted(cx: &mut App) {
     let mut bindings = Vec::new();
     let mut forms = Vec::new();
     for (vk, action) in wanted {
-        let Some(ch) = rf_win::keys::shifted_char(vk) else { continue };
+        let Some(ch) = rf_linux::keys::shifted_char(vk) else { continue };
         // AZERTY: Shift+& gives "1"; binding ctrl-1 would steal a plain ctrl+digit shortcut
         if ch.chars().any(|c| c.is_alphanumeric()) {
             continue;
@@ -582,7 +580,7 @@ fn bind_layout_digits(cx: &mut App) {
     ];
     let mut bindings = Vec::new();
     for (i, action) in actions.iter().enumerate() {
-        let Some(ch) = rf_win::keys::unshifted_char(0x31 + i as u16) else { continue };
+        let Some(ch) = rf_linux::keys::unshifted_char(0x31 + i as u16) else { continue };
         if !digit_form_wanted(&ch) {
             continue;
         }

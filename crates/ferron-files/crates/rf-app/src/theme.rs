@@ -57,16 +57,6 @@ fn hex(c: u32) -> Hsla {
     rgb(c).into()
 }
 
-/// `c` moved `t` (0..=1) of the way to `to`, channel by channel (0xRRGGBB).
-#[cfg(target_os = "linux")]
-fn mix_rgb(c: u32, to: u32, t: f32) -> u32 {
-    let ch = |s: u32| {
-        let (a, b) = (((c >> s) & 255) as f32, ((to >> s) & 255) as f32);
-        ((a + (b - a) * t).round() as u32).min(255) << s
-    };
-    ch(16) | ch(8) | ch(0)
-}
-
 fn hexa(c: u32, a: f32) -> Hsla {
     let mut h: Hsla = rgb(c).into();
     h.a = a;
@@ -74,20 +64,20 @@ fn hexa(c: u32, a: f32) -> Hsla {
 }
 
 /// Windows' accent palette as last read (`None`: not read yet). Read again when Windows says it changed ([`follow_system_accent`]).
-static WINDOWS_ACCENT: std::sync::Mutex<Option<Option<rf_win::accent::AccentPalette>>> = std::sync::Mutex::new(None);
+static WINDOWS_ACCENT: std::sync::Mutex<Option<Option<rf_linux::accent::AccentPalette>>> = std::sync::Mutex::new(None);
 
 /// The accent palette the app wears: the colour the user chose for rustyfiles (Settings > Appearance), else the user's Windows
 /// accent palette.
-fn system_accent() -> Option<rf_win::accent::AccentPalette> {
-    match rf_win::accent::override_color() {
-        Some(c) => Some(rf_win::accent::from_color(c)),
-        None => *WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(rf_win::accent::system_palette),
+fn system_accent() -> Option<rf_linux::accent::AccentPalette> {
+    match rf_linux::accent::override_color() {
+        Some(c) => Some(rf_linux::accent::from_color(c)),
+        None => *WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(rf_linux::accent::system_palette),
     }
 }
 
 /// Reads Windows' accent palette again; true when it is not the one the app wore.
 fn reread_system_accent() -> bool {
-    let now = rf_win::accent::system_palette();
+    let now = rf_linux::accent::system_palette();
     let mut seen = WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner());
     let changed = *seen != Some(now);
     *seen = Some(now);
@@ -104,7 +94,7 @@ pub fn follow_system_accent(cx: &mut App) {
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
     #[cfg(target_os = "linux")]
     let wal_tx = tx.clone();
-    let watch = rf_win::desktop::regnotify::watch_keys_with(
+    let watch = rf_linux::desktop::regnotify::watch_keys_with(
         &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"],
         false,
         std::sync::Arc::new(move |_| {
@@ -119,8 +109,8 @@ pub fn follow_system_accent(cx: &mut App) {
         std::env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join(".cache/wal"))
             .filter(|d| d.is_dir())
-            .and_then(|d| rf_win::watch::watch_dir(&d, std::time::Duration::from_millis(100), move || {
-                rf_win::accent::forget();
+            .and_then(|d| rf_linux::watch::watch_dir(&d, std::time::Duration::from_millis(100), move || {
+                rf_linux::accent::forget();
                 let _ = tx.unbounded_send(());
             }).ok())
     };
@@ -144,6 +134,71 @@ pub fn follow_system_accent(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Follows Ferron Settings' authoritative Black/White theme over the session bus.
+#[cfg(target_os = "linux")]
+pub fn follow_ferron_theme(cx: &mut App) {
+    use futures::StreamExt as _;
+
+    cx.spawn(async move |cx| {
+        loop {
+            let result: zbus::Result<()> = async {
+                let connection = zbus::Connection::session().await?;
+                let proxy = zbus::Proxy::new(
+                    &connection,
+                    "org.ferron.Service",
+                    "/org/ferron/Appearance",
+                    "org.ferron.Appearance",
+                )
+                .await?;
+                let mut changes = proxy.receive_signal("ThemeChanged").await?;
+                let name: String = proxy.call("GetTheme", &()).await?;
+                let _ = cx.update(|cx| apply_ferron_theme(cx, &name));
+                while let Some(message) = changes.next().await {
+                    let name: String = message.body().deserialize()?;
+                    cx.update(|cx| apply_ferron_theme(cx, &name));
+                }
+                Ok(())
+            }
+            .await;
+
+            if let Err(error) = result {
+                log::debug!("Ferron theme service unavailable; retrying: {error}");
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn apply_ferron_theme(cx: &mut App, name: &str) {
+    let Some((value, dark)) = ferron_theme(name) else {
+        log::warn!("Ferron theme service returned an unsupported theme: {name}");
+        return;
+    };
+    if crate::settings::THEME.swap(value, std::sync::atomic::Ordering::Relaxed) == value {
+        return;
+    }
+    crate::settings::set_effective_dark(dark);
+    rf_linux::menu_theme::set_wanted(Some(dark));
+    crate::settings::apply_window_theme(cx);
+    crate::icon_theme::clear_caches();
+    crate::image_cache::clear_for_pack_change(cx);
+    crate::settings::prewarm_icon_pack(cx);
+    cx.refresh_windows();
+}
+
+#[cfg(target_os = "linux")]
+fn ferron_theme(name: &str) -> Option<(u8, bool)> {
+    match name.to_ascii_lowercase().as_str() {
+        "black" => Some((3, true)),
+        "white" => Some((1, false)),
+        _ => None,
+    }
 }
 
 impl Palette {
@@ -292,20 +347,23 @@ impl Palette {
     }
 
     pub(crate) fn for_appearance(pref: crate::settings::ThemePref, _appearance: impl FnOnce() -> WindowAppearance) -> Self {
-        match pref {
+        let mut palette = match pref {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
             crate::settings::ThemePref::Black => Self::black(),
-            // Linux: the desktop's own setting (KDE, pywal, GNOME: rf_win::accent), since without a settings portal GPUI says light
+            // Linux: the desktop's own setting (KDE, pywal, GNOME: rf_linux::accent), since without a settings portal GPUI says light
             #[cfg(target_os = "linux")]
             crate::settings::ThemePref::System => {
-                if rf_win::accent::apps_use_dark() { Self::dark() } else { Self::light() }
+                if rf_linux::accent::apps_use_dark() { Self::dark() } else { Self::light() }
             }
             #[cfg(not(target_os = "linux"))]
             crate::settings::ThemePref::System => {
                 if rf_ui::theme::dark(_appearance()) { Self::dark() } else { Self::light() }
             }
-        }
+        };
+        #[cfg(target_os = "linux")]
+        apply_ferron_surfaces(&mut palette);
+        palette
     }
 
     pub fn for_window(window: &Window) -> Self {
@@ -319,34 +377,21 @@ impl Palette {
             let material = light_explorer_uses_material();
             apply_explorer_light(&mut p, window.is_window_active(), material);
         }
-        if crate::settings::solid_backdrop() {
+        #[cfg(not(target_os = "linux"))]
+        if crate::settings::solid_backdrop()
+            && crate::settings::theme_override() != crate::settings::ThemePref::Black
+        {
             // "Solid" material: Windows 11's plain window color instead of Mica. The Black theme stays pure black:
             // its bars and rail are clear, so a grey window ground showed through them as a tinted band (issue 2768)
             p.window_bg = solid_window_bg(&p, crate::settings::theme_override() == crate::settings::ThemePref::Black);
         }
-        // Linux (issue 2): no Mica or Acrylic is painted behind the window there; the window is see-through and the compositor's blur
-        // (Hyprland, KWin) shows through it instead, so the window's own tint carries the material: nearly opaque for Mica, clearer
-        // for Mica Alt and Acrylic, clearest for Glass
-        #[cfg(target_os = "linux")]
-        if !crate::settings::solid_backdrop() {
-            use crate::settings::BackdropPref;
-            let a = match crate::settings::backdrop_kind() {
-                BackdropPref::Mica => 0.84,
-                BackdropPref::MicaAlt => 0.74,
-                BackdropPref::Acrylic => 0.62,
-                BackdropPref::Glass => 0.45,
-                BackdropPref::Solid => 1.0,
-            };
-            // the grey takes a little of the desktop's accent (the pywal / KDE / GNOME colour), as Windows' Mica takes a little of the
-            // wallpaper: a new theme changes the window's colour too, not only its folders and buttons
-            let (grey, share) = if p.dark { (0x202020, 0.14) } else { (0xF3F3F3, 0.08) };
-            let base = system_accent().map_or(grey, |acc| mix_rgb(grey, acc.base(), share));
-            p.window_bg = Hsla { a, ..hex(base) };
-        }
         // the user's theme folder: its colours over these (issues 93 and 94)
+        // Linux uses Ferron Settings' Black/White palette, not Files' legacy theme folder.
+        #[cfg(not(target_os = "linux"))]
         crate::themes::apply(&mut p);
         if crate::settings::theme_override() == crate::settings::ThemePref::Black {
-            // (opaque black whatever the material: no glass, no washes)
+            #[cfg(target_os = "linux")]
+            apply_ferron_surfaces(&mut p);
             return p;
         }
         let hwnd = crate::look::window::hwnd_of(window);
@@ -365,8 +410,25 @@ impl Palette {
             }
             p.bar_bg = Hsla { a: glass_bar_wash(crate::settings::hg_surface()), ..p.card_bg };
         }
+        #[cfg(target_os = "linux")]
+        apply_ferron_surfaces(&mut p);
         p
     }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_ferron_surfaces(p: &mut Palette) {
+    p.window_bg = hexa(0x000000, 0.0);
+    // Match Settings on separate surfaces so the content tint never stacks on the sidebar.
+    let chrome = if p.dark { hexa(0x000000, 0.55) } else { hexa(0xFFFFFF, 0.66) };
+    p.titlebar_bg = chrome;
+    p.sidebar_bg = chrome;
+    p.address_bg = chrome;
+    p.content_bg = if p.dark {
+        hexa(0x000000, 0.78)
+    } else {
+        hexa(0xFFFFFF, 0.85)
+    };
 }
 
 impl Palette {
@@ -437,7 +499,7 @@ fn apply_explorer_light(p: &mut Palette, window_active: bool, material: bool) {
     p.tab_active = if window_active { hex(0xF0F5F9) } else { hex(0xF8F8F8) };
 }
 
-/// The material a window asks Windows for: the wanted one where Windows has materials, none where it has not (`rf_win::osver`,
+/// The material a window asks Windows for: the wanted one where Windows has materials, none where it has not (`rf_linux::osver`,
 /// issue 24). There the palette paints the window itself (`settings::solid_backdrop`), and asking for "none" also switches off a
 /// blur-behind that an earlier choice may have left on the window. A see-through window (glass, an overlay) stays what it is.
 pub fn window_material(wanted: WindowBackgroundAppearance) -> WindowBackgroundAppearance {
@@ -593,19 +655,19 @@ pub fn style_popup(window: &Window, cx: &mut App, dark: bool, small_corners: boo
     #[cfg(not(windows))]
     let _ = (cx, small_corners);
     let hwnd = crate::look::window::hwnd_of(window);
-    rf_win::window::set_dark_mode(hwnd, dark);
+    rf_linux::window::set_dark_mode(hwnd, dark);
     #[cfg(windows)]
     if hwnd != 0 {
         use rf_ui::winapi::{PopupFrame, popup_frame};
-        match popup_frame(rf_win::osver::build(), small_corners) {
+        match popup_frame(rf_linux::osver::build(), small_corners) {
             PopupFrame::Unchanged => {}
-            PopupFrame::SystemBorder => rf_win::window::set_border_color(hwnd, 0xFFFF_FFFF),
+            PopupFrame::SystemBorder => rf_linux::window::set_border_color(hwnd, 0xFFFF_FFFF),
             PopupFrame::Fit { radius_dip } => {
                 let handle = window.window_handle();
                 // A frame change can call back into GPUI. Only fit the same, still open popup.
                 cx.spawn(async move |cx| {
                     if handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok() == Some(hwnd) {
-                        if let Err(e) = rf_win::window::fit_popup_frame(hwnd, radius_dip) {
+                        if let Err(e) = rf_linux::window::fit_popup_frame(hwnd, radius_dip) {
                             log::warn!("popup frame: {e}");
                         }
                     }
@@ -776,6 +838,30 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, properties_acrylic_for, selected_item_at, solid_window_bg, window_glass_for};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ferron_service_theme_names_map_only_to_black_and_white() {
+        assert_eq!(super::ferron_theme("Black"), Some((3, true)));
+        assert_eq!(super::ferron_theme("WHITE"), Some((1, false)));
+        assert_eq!(super::ferron_theme("dark"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_surfaces_match_the_settings_opacities() {
+        for (dark, tint, alpha, colour) in [(true, 0.55, 0.78, 0x000000), (false, 0.66, 0.85, 0xFFFFFF)] {
+            let mut palette = if dark { Palette::black() } else { Palette::light() };
+            super::apply_ferron_surfaces(&mut palette);
+            assert_eq!(palette.window_bg.a, 0.0);
+            let chrome = gpui::Hsla { a: tint, ..hex(colour) };
+            assert_eq!(palette.sidebar_bg, chrome);
+            assert_eq!(palette.titlebar_bg, chrome);
+            assert_eq!(palette.address_bg, chrome);
+            assert_eq!(palette.content_bg.a, alpha);
+            assert_eq!(palette.content_bg, gpui::Hsla { a: alpha, ..hex(colour) });
+        }
+    }
 
     #[test]
     fn caption_names_follow_language_changes_in_an_open_window() {
