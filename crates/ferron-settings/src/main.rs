@@ -252,6 +252,11 @@ impl Settings {
 }
 
 fn main() -> Result<(), cpui::Error> {
+    let option = std::env::args().nth(1);
+    if option.as_deref() == Some("--list-pages") {
+        println!("{}", Page::list());
+        return Ok(());
+    }
     let tune = |theme: Theme| {
         theme
             .with_accent(Color::hex(0x3478f6))
@@ -265,28 +270,7 @@ fn main() -> Result<(), cpui::Error> {
         .transparent(true)
         .themes(tune(Theme::light()), tune(Theme::dark()))
         .appearance(Appearance::System);
-    let page = match std::env::args().nth(1).as_deref() {
-        Some("--about") => Page::About,
-        Some("--general") => Page::General,
-        Some("--wifi") => Page::Wifi,
-        Some("--bluetooth") => Page::Bluetooth,
-        Some("--ethernet" | "--network") => Page::Ethernet,
-        Some("--power" | "--battery") => Page::Power,
-        Some("--notifications") => Page::Notifications,
-        Some("--credentials") => Page::Credentials,
-        Some("--wallpaper") => Page::Wallpaper,
-        Some("--display") => Page::Display,
-        Some("--sound" | "--audio") => Page::Sound,
-        Some("--appearance") => Page::Appearance,
-        Some("--users" | "--accounts") => Page::Users,
-        Some("--mouse" | "--trackpad" | "--touchpad" | "--pointer") => Page::Pointer,
-        Some("--keybinds" | "--keyboard-shortcuts") => Page::KeyboardShortcuts,
-        Some("--desktop-dock" | "--dock") => Page::DesktopDock,
-        Some("--topbar" | "--menubar") => Page::TopBar,
-        Some("--ai") if ai::visible() => Page::Ai,
-        Some("--widgets" | "--plugins") => Page::Widgets,
-        _ => Page::Wifi,
-    };
+    let page = option.as_deref().and_then(Page::from_flag).unwrap_or(Page::Wifi);
     cpui::run(
         options,
         Settings {

@@ -129,6 +129,25 @@ pub fn find<'a>(apps: &'a [App], words: &[String]) -> Option<&'a App> {
         .or_else(|| (spoken.len()>=3).then(||only(&|a|a.name.split_whitespace().next().is_some_and(|v| squash(v)==spoken))).flatten())
 }
 
+/// Apps of a kind, such as "web browser" or "spreadsheet". Apps describe this themselves,
+/// so a newly installed one is understood right away.
+pub fn kind<'a>(apps: &'a [App], words: &[String]) -> Vec<&'a App> {
+    let spoken = squash(&words.concat());
+    if spoken.len() < 4 {
+        return Vec::new();
+    }
+    apps.iter()
+        .filter(|a| {
+            squash(&a.generic_name) == spoken
+                // "Browser" is the end of "WebBrowser".
+                || a.categories.iter().any(|c| {
+                    let c = squash(c);
+                    c == spoken || c.ends_with(&spoken) && matches!(spoken.as_str(), "browser" | "editor" | "emulator")
+                })
+        })
+        .collect()
+}
+
 fn tab_number(word: &str) -> Option<u8> {
     let word = ["st","nd","rd","th"].iter().find_map(|suffix| word.strip_suffix(suffix).filter(|s| s.parse::<u8>().is_ok())).unwrap_or(word);
     let names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
@@ -145,7 +164,7 @@ fn tab_number(word: &str) -> Option<u8> {
 }
 
 /// Reads "in tab 2", "to the second workspace" or "tab 2".
-fn tab(words: &[String]) -> Option<u8> {
+pub fn tab(words: &[String]) -> Option<u8> {
     let words: Vec<&str> = words
         .iter()
         .map(String::as_str)
@@ -171,7 +190,15 @@ fn open(apps: &[App], words: &[String]) -> Option<Open> {
     let words = &words[1 + skip..];
     let words = if fresh && words.first().is_some_and(|w|w=="window") && words.get(1).is_some_and(|w|matches!(w.as_str(),"of"|"for"|"in")) {&words[2..]} else {words};
     let words = if fresh && words.last().is_some_and(|w|w=="window") {&words[..words.len()-1]} else {words};
-    let (count, app) = (1..=words.len()).rev().find_map(|n| Some((n, find(apps, &words[..n])?)))?;
+    let named = (1..=words.len()).rev().find_map(|n| Some((n, find(apps, &words[..n])?)));
+    let by_kind = named.is_none();
+    let (count, app) = named.or_else(|| {
+        (1..=words.len()).rev().find_map(|n| match kind(apps, &words[..n]).as_slice() {
+            // The rest must be a tab, or the words mean something else.
+            [app] if n == words.len() || tab(&words[n..]).is_some() => Some((n, *app)),
+            _ => None,
+        })
+    })?;
     let rest: Vec<String> = words[count..]
         .iter()
         .filter(|w| !matches!(w.as_str(), "app" | "application" | "browser" | "editor" | "now" | "please"))
@@ -184,7 +211,8 @@ fn open(apps: &[App], words: &[String]) -> Option<Open> {
     let tab = tab(&rest);
     Some(Open {
         fresh,
-        ambiguous: apps.iter().any(|a| a.id != app.id && squash(&a.name).starts_with(&said) && squash(&a.name) != said),
+        // A kind is less certain than a name, so it waits for the end.
+        ambiguous: by_kind || apps.iter().any(|a| a.id != app.id && squash(&a.name).starts_with(&said) && squash(&a.name) != said),
         complete: rest.is_empty() || tab.is_some() || new_window,
         tab,
         id: app.id.clone(),

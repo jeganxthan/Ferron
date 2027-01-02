@@ -1,4 +1,5 @@
 use gio::prelude::*;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplicationInfo {
@@ -10,6 +11,8 @@ pub struct ApplicationInfo {
     pub icon_names: Vec<String>,
     #[serde(default)]
     pub startup_wm_class: Option<String>,
+    #[serde(default)]
+    pub generic_name: String,
     pub keywords: Vec<String>,
     pub categories: Vec<String>,
 }
@@ -91,6 +94,11 @@ impl ApplicationManager {
                     .as_ref()
                     .and_then(|info| info.startup_wm_class())
                     .map(|class| class.to_string()),
+                generic_name: desktop_info
+                    .as_ref()
+                    .and_then(|info| info.generic_name())
+                    .map(|name| name.to_string())
+                    .unwrap_or_default(),
                 keywords: desktop_info
                     .as_ref()
                     .map(|info| {
@@ -163,6 +171,41 @@ impl ApplicationManager {
 
         Ok(())
     }
+
+    /// Open a folder in an installed application. `here` replaces the folder of its
+    /// active window, which only Visual Studio Code and its relatives can do.
+    pub fn open_folder(&self, desktop_id: &str, folder: &Path, here: bool) -> Result<(), String> {
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(format!("Not a folder: {}", folder.display()));
+        }
+        let app = gio::AppInfo::all()
+            .into_iter()
+            .find(|app| app.id().as_deref() == Some(desktop_id) && app.should_show())
+            .ok_or_else(|| format!("Application not found: {desktop_id}"))?;
+        if here
+            && let Some(program) = executable(&app)
+            && program
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| matches!(name, "code" | "code-oss" | "codium" | "cursor"))
+        {
+            use std::process::{Command, Stdio};
+            return Command::new(program)
+                .arg("--reuse-window")
+                .arg(folder)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(drop)
+                .map_err(|error| format!("Failed to launch {desktop_id}: {error}"));
+        }
+        if !app.supports_files() && !app.supports_uris() {
+            return Err(format!("{} cannot open a folder", app.name()));
+        }
+        app.launch(&[gio::File::for_path(folder)], None::<&gio::AppLaunchContext>)
+            .map_err(|error| format!("Failed to launch {desktop_id}: {error}"))
+    }
 }
 
 #[cfg(test)]
@@ -171,7 +214,6 @@ mod tests {
 
     #[test]
     fn missing_or_quoted_desktop_commands_are_safe() {
-        use std::path::Path;
         assert_eq!(command_program(None), None);
         assert_eq!(command_program(Some(Path::new(""))), None);
         assert_eq!(

@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod discovery;
+pub use discovery::{Project, SettingsPage};
+
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -31,6 +34,11 @@ pub struct App {
     pub categories: Vec<String>,
     #[serde(default, skip_serializing)]
     pub executable: String,
+    /// What kind of app it is, such as "Web Browser".
+    #[serde(default, skip_serializing)]
+    pub generic_name: String,
+    #[serde(default, skip_serializing)]
+    pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -69,6 +77,19 @@ pub enum Mode {
 }
 
 pub trait Desktop {
+    fn settings_page(&mut self, _flag: &str) -> Result<()> {
+        Err("Ferron Settings is unavailable.".into())
+    }
+    fn settings_pages(&mut self) -> Result<Vec<SettingsPage>> {
+        Err("Ferron Settings is unavailable.".into())
+    }
+    fn projects(&mut self) -> Vec<Project> {
+        Vec::new()
+    }
+    /// Opens a folder in an app. `reuse` takes the window that the app just opened.
+    fn open_folder(&mut self, _app: &str, _folder: &std::path::Path, _reuse: bool) -> Result<()> {
+        Err("Opening folders is unavailable.".into())
+    }
     fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
         Err("Workspace information is unavailable.".into())
     }
@@ -117,6 +138,27 @@ fn run(name: &str, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 impl Desktop for Ferron {
+    fn settings_pages(&mut self) -> Result<Vec<SettingsPage>> {
+        discovery::settings_pages()
+    }
+    fn projects(&mut self) -> Vec<Project> {
+        discovery::projects()
+    }
+    fn open_folder(&mut self, app: &str, folder: &std::path::Path, reuse: bool) -> Result<()> {
+        let flag = if reuse { "--open-folder-here" } else { "--open-folder" };
+        apps_helper(&[flag.as_ref(), app.as_ref(), folder.as_os_str()])
+    }
+    fn settings_page(&mut self, flag: &str) -> Result<()> {
+        use std::process::Stdio;
+        if !discovery::is_flag(flag) {
+            return Err("Unknown Settings page.".into());
+        }
+        let mut child = Command::new("ferron-settings").arg(flag)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().map_err(|e| format!("Couldn't open Ferron Settings: {e}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
+        Ok(())
+    }
     fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
         match self.request(Request::Workspaces)? {
             Response::Workspaces(all) => Ok(all),
@@ -191,9 +233,13 @@ impl Desktop for Ferron {
 }
 
 fn launch_entry(flag: &str, id: &str) -> Result<()> {
+    apps_helper(&[flag.as_ref(), id.as_ref()])
+}
+
+fn apps_helper(args: &[&std::ffi::OsStr]) -> Result<()> {
     // Launchers can pass standard streams to long-lived children. Never wait for pipe EOF.
     let status = Command::new("ferron-apps")
-        .args([flag, id])
+        .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()

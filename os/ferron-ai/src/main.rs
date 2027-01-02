@@ -72,7 +72,8 @@ fn run(args: &[&str]) -> Result<Value> {
     }
     let mut d = Ferron::default();
     let (mode, args) = match args {
-        ["tools"] => return Ok(harness::tools()),
+        ["tools"] => return Ok(harness::tools(&mut d)),
+        ["plan", words @ ..] if !words.is_empty() => return chat::plan::preview(&mut d, &words.join(" ")),
         ["context"] => return harness::context(&mut d),
         ["windows"] => return Ok(json!(d.windows()?)),
         ["apps"] => return Ok(json!(d.apps()?)),

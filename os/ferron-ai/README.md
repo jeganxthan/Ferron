@@ -58,7 +58,7 @@ os/ferron-ai/runtime/install.sh /path/to/ferron-action-v2-Q8_0.gguf
 The installer verifies the release and Qwen3 0.6B GGUF checksums and keeps
 existing weights. Add text GGUFs to `~/.local/share/ferron/ai/models/`.
 The filename without the extension becomes the model ID. Keep
-`ferron-action:v2.gguf` as a fallback. Aether uses `ferron-action:v3.gguf` when present. Refresh Reasoning in Settings after changes.
+`ferron-action:v2.gguf` as a fallback. Aether prefers `ferron-action:v4.gguf`, then v3, then v2. Refresh Reasoning in Settings after changes.
 To copy other models from a system Ollama installation, run
 `os/ferron-ai/runtime/import-ollama.sh` as your normal user before removing Ollama.
 It uses sudo to read protected blobs as the ollama user, checks their digests,
@@ -136,6 +136,15 @@ examples. It evaluates 10 held-out instructions of each type. Native routing
 handles layout, scanning and reasoning. The model should emit `NO_ACTION`
 when no single supported function call is appropriate. Running the generator
 does not train or replace installed weights.
+
+### Local v4 conversion
+
+Use the v3 conversion command below with `ferron-adapter-v4.zip` and a fresh output path.
+Keep the original base and v2 template arguments. The converter checks all 14 tools
+and the v4 prompt. Test the candidate before installing it as
+`$models/ferron-action:v4.gguf`. Moving this file out of the directory restores
+the previous model. Refresh llama.cpp after changing the model directory.
+Generated calls are previews. Native commands retain their existing permissions.
 
 ### Local v3 conversion
 
@@ -308,3 +317,27 @@ For CLI execution, the optional JSON field `verified` reports observed focus,
 minimization, floating state, closure or split column placement. An absent
 field means no verification was performed. The context command reads private
 window titles locally. Treat its output as sensitive when sharing logs.
+
+### Discovery
+
+Nothing about apps, Settings pages or projects is a fixed list:
+
+- Apps are read again for every command. Besides its name, an app is understood by
+  the kind it declares itself, such as “open a spreadsheet”. If several apps fit, or only
+  a search keyword does, Ferron AI asks first.
+- `ferron-settings --list-pages` prints every page with its flag, names and keywords.
+  A page added to `PAGES` in `crates/ferron-settings/src/sidebar.rs` works at once.
+- Projects are the folders that VS Code, VSCodium or Cursor opened, the newest first, and
+  folders up to three levels below home with `.git`, `.vscode`, `Cargo.toml`,
+  `package.json`, `pyproject.toml` or `go.mod`. “My project” is the newest one.
+
+### Plans
+
+“Open VS Code, open my project and split with terminal” becomes typed steps
+(`src/plan.rs`). Every step is understood and checked before the first one runs, except for
+apps that already opened while you were speaking. A plan stops at the first step that
+fails and says which one. Closing a window needs a yes, so it can only be the last step.
+No model takes part.
+
+`ferron-ai plan "open vs code, open my project and split with terminal"` shows the steps
+without running them.

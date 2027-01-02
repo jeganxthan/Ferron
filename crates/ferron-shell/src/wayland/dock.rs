@@ -1743,6 +1743,7 @@ mod tests {
 
     fn application(id: &str, executable: &str) -> ApplicationInfo {
         ApplicationInfo {
+            generic_name: String::new(),
             id: format!("{id}.desktop"),
             name: id.into(),
             description: String::new(),
@@ -1794,6 +1795,7 @@ mod tests {
         let mut apps = Apps::default();
         apps.pinned_apps.push("org.mozilla.firefox.desktop".into());
         apps.replace_catalog(vec![ApplicationInfo {
+            generic_name: String::new(),
             id: "org.mozilla.firefox.desktop".into(),
             name: "Firefox".into(),
             description: String::new(),

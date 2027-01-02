@@ -11,6 +11,19 @@ import gguf
 import numpy as np
 from safetensors.numpy import load
 from train_functiongemma import BASE, SYSTEM, TOOLS
+from v4 import EXTRA, FIELDS
+
+
+def v4_interface():
+    fields = {**FIELDS, "id": ("integer", "Window ID"), "app": ("string", "Installed desktop ID")}
+    tools = list(TOOLS)
+    for name, (desc, keys, _) in EXTRA.items():
+        properties = {key: dict(zip(("type", "description"), fields[key])) for key in keys}
+        tools.append(dict(type="function", function=dict(name=name, description=desc,
+            parameters=dict(type="object", required=keys, properties=properties))))
+    system = SYSTEM.split("Return one")[0] + ("Return one supported Ferron function call using the supplied state. "
+        "Return NO_ACTION for missing targets, unclear requests, questions, negation, power, web or terminal commands.")
+    return dict(base=BASE, system=system, tools=tools)
 
 BASE_SHA = "415f8f959d807bd4d4da891f01225d7b330416947fb011a8473080ae4fd07885"
 
@@ -28,7 +41,11 @@ def merge(archive, base, template, output):
             raise ValueError("Expected the original FunctionGemma 270M Q8_0 GGUF")
     with zipfile.ZipFile(archive) as z:
         cfg = json.loads(z.read("adapter_config.json"))
-        if json.loads(z.read("interface.json")) != dict(base=BASE, system=SYSTEM, tools=TOOLS):
+        interface = json.loads(z.read("interface.json"))
+        if interface == v4_interface():
+            if z.read("prompt-v4.txt") != (Path(__file__).parent.parent / "src/prompt-v4.txt").read_bytes():
+                raise ValueError("Unexpected v4 prompt")
+        elif interface != dict(base=BASE, system=SYSTEM, tools=TOOLS):
             raise ValueError("Incompatible Ferron interface")
         if (cfg["peft_type"] != "LORA" or cfg["base_model_name_or_path"] != BASE
                 or any(cfg.get(k) for k in ("rank_pattern", "alpha_pattern", "use_rslora",

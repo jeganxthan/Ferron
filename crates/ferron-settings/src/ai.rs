@@ -308,6 +308,8 @@ impl Ai {
             ui.row().w_fill().items_center().children(|ui| {
                 ui.heading("Computer control").text_size(16).w_fill();
                 ui.text(if action_model == AETHER {
+                    "Aether v4"
+                } else if action_model == ai_config::PREVIOUS {
                     "Aether v3"
                 } else {
                     "Aether v2"
@@ -369,7 +371,7 @@ impl Ai {
                 self.endpoint.clear();
             }
             let index=self.cfg.profiles.iter().enumerate().position(|(i,_)|self.selected==profile_id(i));
-            if self.selected==AETHER || self.selected==ai_config::PREVIOUS{
+            if self.selected==AETHER || self.selected==ai_config::PREVIOUS || self.selected==ai_config::LEGACY {
                 ui.text("Aether is trained for actions. Choose a chat model for general answers.").muted().text_sm();
             }
             if self.selected==CUSTOM{

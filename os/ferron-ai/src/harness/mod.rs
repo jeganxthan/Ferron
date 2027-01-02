@@ -13,7 +13,7 @@ pub fn plugins() -> Vec<Plugin> {
     plugin_catalog::installed()
 }
 
-pub fn tools() -> Value {
+pub fn tools(d: &mut impl Desktop) -> Value {
     let inventory: &[&str] = include!(concat!(env!("OUT_DIR"), "/ipc.rs"));
     let installed:Vec<_>=plugins().into_iter().map(|p| json!({
         "id":p.id,"name":p.name,"description":p.description,"example":p.example,"actions":p.actions
@@ -24,6 +24,9 @@ pub fn tools() -> Value {
         "requires_confirmation":["close"],
         "monitor_commands":["focus_monitor","move_to_monitor","open_on_monitor"],
         "workspace_commands":["focus_workspace","move_to_workspace","open_on_workspace"],
+        "settings_pages":d.settings_pages().unwrap_or_default(),
+        "installed_apps":d.apps().map(|a| a.len()).unwrap_or_default(),
+        "plan_steps":["open_app","open_project","open_settings_page","split","focus_workspace","move_to_workspace","window_action","close_last"],
         "plugins":installed
     })
 }
@@ -66,6 +69,19 @@ fn destination(d: &mut impl Desktop, window: Option<u64>, index: u8) -> Result<W
 
 pub fn move_to(d: &mut impl Desktop, id: u64, index: u8) -> Result<u8> {
     workspace(d, Some(id), index)
+}
+/// Moves a window to the workspace of another one, if it isn't there yet.
+pub fn bring(d: &mut impl Desktop, id: u64, workspace: u64) -> Result<()> {
+    if d.windows()?.iter().any(|w| w.id == id && w.workspace == Some(workspace)) {
+        return Ok(());
+    }
+    let output = d.workspaces()?.into_iter().find(|w| w.id == workspace).and_then(|w| w.output);
+    d.send(Action::MoveWindowToWorkspace {
+        window_id: Some(id),
+        reference: WorkspaceReferenceArg::Id(workspace),
+        focus: true,
+    })?;
+    verify_destination(d, Some(id), output.as_deref(), Some(workspace)).map(drop)
 }
 pub fn focus_workspace(d: &mut impl Desktop, index: u8) -> Result<u8> {
     workspace(d, None, index)

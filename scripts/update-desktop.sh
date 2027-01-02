@@ -31,6 +31,9 @@ if $preview; then
     features=()
     build . ferron-ai
     binaries+=(target/release/ferron-ai)
+    # The helper that finds and opens apps for Ferron AI.
+    "${cargo_cmd[@]}" build --locked --release -p ferron-services --bin ferron-apps
+    binaries+=(target/release/ferron-apps)
 fi
 
 for binary in "${binaries[@]}"; do

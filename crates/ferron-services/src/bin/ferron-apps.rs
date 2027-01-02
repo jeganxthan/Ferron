@@ -89,6 +89,17 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ApplicationManager::new().launch_window(&desktop_id, flag == "--new-window")?;
             Ok(())
         }
+        Some(flag @ ("--open-folder" | "--open-folder-here")) => {
+            let desktop_id = args.next().ok_or("missing desktop ID")?;
+            let folder = args.next().ok_or("missing folder")?;
+            leave_caller_cgroup(&desktop_id);
+            ApplicationManager::new().open_folder(
+                &desktop_id,
+                std::path::Path::new(&folder),
+                flag == "--open-folder-here",
+            )?;
+            Ok(())
+        }
         _ => Err("expected an application command".into()),
     }
 }

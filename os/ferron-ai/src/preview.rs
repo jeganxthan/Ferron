@@ -77,7 +77,17 @@ fn guard(text: &str) -> Result<bool> {
         .any(|w| matches!(*w, "open" | "launch" | "start" | "run")))
 }
 
-fn decode(raw: &str) -> Result<Action> {
+#[path = "placement.rs"]
+mod placement;
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Proposal {
+    Standard(Action),
+    Placement(placement::Placement),
+}
+
+fn decode(raw: &str) -> Result<Proposal> {
     let invalid = || "Model did not return a single valid Ferron action".to_string();
     let (name, args) = raw
         .trim()
@@ -92,8 +102,9 @@ fn decode(raw: &str) -> Result<Action> {
             return Err(invalid());
         }
         obj[k] = match k {
-            "id" | "left" | "right" => json!(v.parse::<u64>().map_err(|_| invalid())?),
+            "id" | "left" | "right" | "steps" | "monitor" | "workspace" => json!(v.parse::<u64>().map_err(|_| invalid())?),
             "enabled" => json!(v.parse::<bool>().map_err(|_| invalid())?),
+            "direction" => json!(v.strip_prefix("<escape>").and_then(|s| s.strip_suffix("<escape>")).ok_or_else(invalid)?),
             "app" => json!(
                 v.strip_prefix("<escape>")
                     .and_then(|s| s.strip_suffix("<escape>"))
@@ -106,17 +117,23 @@ fn decode(raw: &str) -> Result<Action> {
     serde_json::from_value(obj).map_err(|_| invalid())
 }
 
-fn infer(text: &str, state: String) -> Result<Action> {
+fn infer(text: &str, state: String) -> Result<Proposal> {
     let input = format!(
         "Desktop: {}\nCommand: {}",
         state.replace('<', "\\u003c").replace('>', "\\u003e"),
         text.trim()
     );
+    let model = crate::config::action_model();
+    let template = if model == crate::config::AETHER {
+        include_str!("prompt-v4.txt")
+    } else {
+        TEMPLATE
+    };
     let reply = crate::llama::post(
         "completion",
         json!({
-            "model":crate::config::action_model(),
-            "prompt":TEMPLATE.replace("USER_CONTENT",&input),
+            "model":model,
+            "prompt":template.replace("USER_CONTENT",&input),
             "stream":false,"temperature":0,"n_predict":48,
             "stop":["<end_function_call>"],"special":true,"cache_prompt":true
         }),
@@ -215,11 +232,11 @@ pub fn native(d: &mut impl Desktop, text: &str) -> Result<Option<Action>> {
 }
 
 pub fn ask(d: &mut impl Desktop, text: &str) -> Result<Value> {
-    let request = propose(d, text)?;
+    let (request, _) = propose(d, text)?;
     Ok(json!({"status":"preview","model":"Aether","request":request}))
 }
 
-pub fn propose(d: &mut impl Desktop, text: &str) -> Result<Action> {
+fn propose(d: &mut impl Desktop, text: &str) -> Result<(Proposal,String)> {
     let launch = guard(text)?;
     let lower = text.trim().to_lowercase();
     let phrase = ["can you ", "could you ", "would you "]
@@ -262,7 +279,7 @@ pub fn propose(d: &mut impl Desktop, text: &str) -> Result<Action> {
             serde_json::to_string(&ws).map_err(|e| e.to_string())?
         )
     };
-    let mut action = infer(text, state)?;
+    let proposal = infer(text, state)?;
     let lower = text.to_lowercase();
     let focus_bound = [
         "this window",
@@ -273,6 +290,14 @@ pub fn propose(d: &mut impl Desktop, text: &str) -> Result<Action> {
     ]
     .iter()
     .any(|phrase| lower.contains(phrase));
+    let mut action = match proposal {
+        Proposal::Standard(action) => action,
+        Proposal::Placement(p) => {
+            let current = if focus_bound { Some(focused.ok_or("No focused window")?) } else { None };
+            let description = p.describe(d, launch, current)?;
+            return Ok((Proposal::Placement(p), description));
+        }
+    };
     if focus_bound {
         let current = focused.ok_or("No focused window")?;
         match &mut action {
@@ -291,7 +316,15 @@ pub fn propose(d: &mut impl Desktop, text: &str) -> Result<Action> {
     if launch != matches!(action, Action::Open { .. }) {
         return Err("Model returned an incompatible action".into());
     }
-    dispatch(d, action, Mode::Preview)
+    let action = dispatch(d, action, Mode::Preview)?;
+    Ok((Proposal::Standard(action), String::new()))
+}
+
+pub fn description(d: &mut impl Desktop, text: &str) -> Result<String> {
+    match propose(d,text)? {
+        (Proposal::Standard(action), _) => Ok(crate::chat::describe(&action,&d.windows()?,&d.apps()?)),
+        (Proposal::Placement(_), description) => Ok(description),
+    }
 }
 
 #[cfg(test)]
@@ -362,18 +395,21 @@ mod tests {
     fn parse_single_call() {
         assert_eq!(
             decode("<start_function_call>call:open{app:<escape>vscode.desktop<escape>}").unwrap(),
-            Action::Open {
+            Proposal::Standard(Action::Open {
                 app: "vscode.desktop".into()
-            }
+            })
         );
         assert_eq!(
             decode("<start_function_call>call:fullscreen{enabled:false,id:51}").unwrap(),
-            Action::Fullscreen {
+            Proposal::Standard(Action::Fullscreen {
                 enabled: false,
                 id: 51
-            }
+            })
         );
+        assert!(matches!(decode("<start_function_call>call:move_workspace{id:673,workspace:2}"), Ok(Proposal::Placement(_))));
         for s in [
+            "<start_function_call>call:focus_monitor{monitor:0}",
+            "<start_function_call>call:focus_direction{direction:<escape>up<escape>,steps:1}",
             "call:close{id:2}",
             "<start_function_call>call:close{id:2,id:4}",
             "<start_function_call>call:close{id:2}<end_function_call>call:focus{id:1}",

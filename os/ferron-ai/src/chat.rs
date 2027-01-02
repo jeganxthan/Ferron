@@ -1,8 +1,12 @@
 //! Session-only command chat. Replies describe observable desktop state.
+#[path = "navigation.rs"]
+mod navigation;
 #[path = "operations.rs"]
 mod operations;
+#[path = "plan.rs"]
+pub(crate) mod plan;
 #[path="window_names.rs"]
-mod window_names;
+pub(crate) mod window_names;
 use crate::{
     desktop_commands::{self, CommandKind},
     live::{self, Command, Open},
@@ -35,6 +39,7 @@ fn tab_name(asked: u8, got: u8) -> String {
 
 #[derive(Default)]
 struct Chat {
+    pending_close: Option<navigation::Pending>,
     started: Vec<Started>,
     /// The newest launch. Its window is looked up when "it" is used.
     recent: Option<Started>,
@@ -78,7 +83,7 @@ fn follow_up(text: &str, last: Option<u64>) -> Result<Option<Action>> {
     Ok(None)
 }
 
-fn describe(action: &Action, ws:&[Target], apps:&[ferron_ai::App]) -> String {
+pub(crate) fn describe(action: &Action, ws:&[Target], apps:&[ferron_ai::App]) -> String {
     let label=|id:&u64|ws.iter().find(|w|w.id==*id).map(|w|window_names::label(w,apps)).unwrap_or_else(||"that window".into());
     use Action::*;
     match action {
@@ -232,20 +237,36 @@ impl Chat {
     /// Runs the commands that are already clear in an unfinished text.
     fn live(&mut self, d: &mut impl Desktop, text: &str, idle: bool) -> Result<Live> {
         let mut live = Live::default();
-        if operations::defer(text) { return Ok(live); }
+        if operations::defer(text) {
+            // Nothing runs early here, but a clear plan needs no Enter.
+            return if idle && operations::parse(text).is_none() { self.planned(d, text) } else { Ok(live) };
+        }
         let clauses = live::clauses(text);
-        if clauses.is_empty() || self.pending_scan.is_some() {
+        if clauses.is_empty() || self.pending_scan.is_some() || self.pending_close.is_some()
+            || clauses.first().is_some_and(|c| navigation::defer(&c.join(" "))) {
             self.started.clear();
             return Ok(live);
         }
         let apps = d.apps()?;
+        let clauses = plan::expand(&apps, clauses);
         let mut waiting = false;
         for (i, clause) in clauses.iter().enumerate() {
             // Nothing can be added to this command anymore.
             let settled = idle || i + 1 < clauses.len();
+            let phrase = clause.join(" ");
+            let next = clauses.get(i + 1).map(|c| c.join(" "));
+            if plan::later(&phrase)
+                || self.started.len() <= i && next.is_some_and(|n| plan::is_project(&n))
+            {
+                // These run with the finished text.
+                waiting = true;
+                if idle && plan::compile(d, &apps, &clauses[..=i]).is_ok() {
+                    continue;
+                }
+                return Ok(live);
+            }
             let Some(command) = live::parse(&apps, clause) else {
                 // Commands such as "minimize it" run with the finished text.
-                let phrase = clause.join(" ");
                 waiting = true;
                 if idle && follow_up(&phrase, Some(0)).is_ok_and(|a| a.is_some()) {
                     continue;
@@ -374,6 +395,11 @@ impl Chat {
 
     /// Answers a finished text. Commands that already ran are not repeated.
     fn answer(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
+        if self.pending_scan.is_none() && let Some(reply) = self.navigation(d, text) {
+            self.started.clear();
+            self.choices.clear();
+            return reply;
+        }
         if let Some(reply) = self.plugins.answer(text) {
             self.started.clear();
             self.pending_scan = None;
@@ -402,6 +428,32 @@ impl Chat {
         }
         let clauses = live::clauses(text);
         let apps = if clauses.is_empty() || self.pending_scan.is_some() { Vec::new() } else { d.apps()? };
+        let clauses = plan::expand(&apps, clauses);
+        if clauses.len() > 1 || clauses.first().is_some_and(|c| plan::later(&c.join(" "))) {
+            match plan::compile(d, &apps, &clauses) {
+                Ok(steps) => {
+                    self.pending_scan = None;
+                    let reply = self.run_plan(d, &steps, &clauses);
+                    self.started.clear();
+                    return Ok(reply);
+                }
+                // Not a plan, such as "Make a list. Start with apples".
+                Err((0, _)) if self.started.is_empty() && !plan::later(&clauses[0].join(" ")) => {}
+                Err((i, error)) => {
+                    let ran = self.started.len();
+                    self.started.clear();
+                    if clauses.len() == 1 {
+                        return Ok(error);
+                    }
+                    let note = match ran {
+                        0 => "I didn't start any step.".to_owned(),
+                        1 => "I ran only the first step.".to_owned(),
+                        n => format!("I ran only the first {n} steps."),
+                    };
+                    return Ok(format!("Step {} of {}, “{}”: {error} {note}", i + 1, clauses.len(), clauses[i].join(" ")));
+                }
+            }
+        }
         let first = clauses.first().and_then(|c| live::parse(&apps, c));
         let ran = !self.started.is_empty();
         let ours = match &first {
@@ -619,13 +671,20 @@ impl Chat {
             let name = name.strip_prefix("a ").or_else(|| name.strip_prefix("the ")).unwrap_or(name);
             let fresh = ["new ", "another ", "fresh "].iter().find_map(|p|name.strip_prefix(p));
             let key = live::squash(fresh.unwrap_or(name));
-            let matches:Vec<_> = d.apps()?.into_iter().filter(|a|live::squash(&a.name)==key
+            let all = d.apps()?;
+            let mut matches:Vec<_> = all.iter().filter(|a|live::squash(&a.name)==key
                 || key=="terminal" && a.categories.iter().any(|c|c=="TerminalEmulator")).collect();
-            if matches.len()>1 {
-                let mut reply = String::from("Which app should I open? Reply with its number.");
-                for (i,app) in matches.into_iter().enumerate() {
+            if matches.is_empty() { matches = live::kind(&all, &[key.clone()]); }
+            // Words that an app lists for its search are only good enough for a suggestion.
+            if matches.is_empty() {
+                matches = all.iter().filter(|a| key.len() > 2 && a.keywords.iter().any(|k| live::squash(k)==key)).collect();
+            }
+            if !matches.is_empty() {
+                let mut reply = String::from(if matches.len() == 1 { "Did you mean this app? Reply with 1 to open it." }
+                    else { "Which app should I open? Reply with its number." });
+                for (i,app) in matches.into_iter().take(9).enumerate() {
                     reply.push_str(&format!("\n{}. {} ({})",i+1,app.name,app.id.trim_end_matches(".desktop")));
-                    self.choices.push((app.id, fresh.is_some()));
+                    self.choices.push((app.id.clone(), fresh.is_some()));
                 }
                 return Ok(reply);
             }
@@ -647,11 +706,11 @@ impl Chat {
                         .into(),
                 );
             }
-            let proposal = preview::propose(d, text)
+            let proposal = preview::description(d, text)
                 .map_err(|_| "I couldn't match that to a command. Type help for examples.")?;
             return Ok(format!(
                 "Preview only. I would {}. Nothing was changed.",
-                describe(&proposal,&d.windows()?,&d.apps()?)
+                proposal
             ));
         };
         self.last = None;
@@ -862,13 +921,45 @@ mod tests {
     }
 
     impl Desktop for Fake {
+        fn settings_page(&mut self, flag: &str) -> Result<()> {
+            self.events.push(flag.into());
+            Ok(())
+        }
+        fn settings_pages(&mut self) -> Result<Vec<ferron_ai::SettingsPage>> {
+            Ok([("Top Bar", "--topbar", "clock"), ("Sound", "--sound", "headphones"), ("Bluetooth", "--bluetooth", "headphones"),
+                ("Desktop & Dock", "--desktop-dock", "hotcorners"), ("Night Light", "--night-light", "blue light")]
+                .map(|(name, flag, word)| ferron_ai::SettingsPage {
+                    name: name.into(), flag: flag.into(), names: vec![flag[2..].into()], keywords: vec![word.into()],
+                }).into())
+        }
+        fn projects(&mut self) -> Vec<ferron_ai::Project> {
+            [("aether", true), ("site", false)]
+                .map(|(name, recent)| ferron_ai::Project { name: name.into(), path: format!("/home/me/{name}").into(), recent })
+                .into()
+        }
+        fn open_folder(&mut self, app: &str, folder: &std::path::Path, reuse: bool) -> Result<()> {
+            let name = folder.file_name().unwrap().to_string_lossy();
+            if reuse {
+                self.events.push(format!("folder {name} here"));
+            } else {
+                self.launch(app)?;
+                *self.events.last_mut().unwrap() = format!("folder {name}");
+            }
+            self.windows.last_mut().unwrap().title = Some(format!("main.rs - {name} - Visual Studio Code"));
+            Ok(())
+        }
         fn outputs(&mut self) -> Result<Vec<String>> { Ok(vec!["eDP-1".into(),"DP-1".into()]) }
         fn windows(&mut self) -> Result<Vec<Target>> {
             Ok(self.windows.clone())
         }
         fn apps(&mut self) -> Result<Vec<ferron_ai::App>> {
             Ok([("vscode", "Visual Studio Code"), ("org.mozilla.firefox", "Firefox"), ("io.example.Orbit", "Orbit Sketch"), ("Alacritty", "Terminal")]
-                .map(|(id, name)| ferron_ai::App { id: format!("{id}.desktop"), name: name.into(), ..Default::default() })
+                .map(|(id, name)| ferron_ai::App {
+                    id: format!("{id}.desktop"), name: name.into(),
+                    categories: match id { "vscode" => vec!["IDE".into()], "io.example.Orbit" => vec!["Spreadsheet".into()], _ => Vec::new() },
+                    keywords: if id == "io.example.Orbit" { vec!["planets".into()] } else { Vec::new() },
+                    ..Default::default()
+                })
                 .into())
         }
         fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
@@ -899,6 +990,10 @@ mod tests {
             }
             self.events.push(match action {
                 Ipc::MoveWindowToWorkspace { window_id, reference, .. } => format!("move {window_id:?} {reference:?}"),
+                Ipc::CloseWindow { id: Some(id) } => {
+                    self.windows.retain(|w| w.id != id);
+                    format!("close {id}")
+                }
                 Ipc::FocusWindow { id } => {
                     for w in &mut self.windows { w.focused = w.id==id; }
                     format!("focus {id}")
@@ -906,6 +1001,13 @@ mod tests {
                 Ipc::MinimizeWindow { id } => {
                     self.windows.iter_mut().find(|w| w.id == id).unwrap().minimized = true;
                     format!("minimize {id}")
+                }
+                Ipc::MoveColumnToIndex { index } => {
+                    let from = self.windows.iter().find(|w| w.focused).and_then(|w| w.column).unwrap();
+                    for w in &mut self.windows {
+                        w.column = w.column.map(|c| if c == from { index } else { c - usize::from(c > from) + usize::from(c - usize::from(c > from) >= index) });
+                    }
+                    format!("column {index}")
                 }
                 other => format!("{other:?}"),
             });
@@ -928,7 +1030,7 @@ mod tests {
                 focused: true,
                 minimized: false,
                 floating: false,
-                column: Some(1),
+                column: Some(self.windows.len() + 1),
             });
             Ok(())
         }
@@ -1020,6 +1122,119 @@ mod tests {
         assert_eq!(lines[0], r#"{"status":"Opening Visual Studio Code…","complete":false}"#);
         assert_eq!(lines[1], r#""Opening Visual Studio Code.""#);
         assert_eq!(d.events.len(), 1);
+    }
+
+    #[test]
+    fn settings_pages_use_native_flags_once() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        for text in ["open topbar in settings", "can you open top bar settings?", "open settings top bar", "open sound in settings"] {
+            assert_eq!(chat.live(&mut d,text,true).unwrap(),Live::default());
+            assert!(chat.answer(&mut d,text).unwrap().contains("Ferron Settings"));
+        }
+        assert_eq!(d.events, ["--topbar","--topbar","--topbar","--sound"]);
+    }
+
+    /// The steps that matter, without the layout details of a split.
+    fn steps(d: &Fake) -> Vec<&str> {
+        d.events.iter().map(String::as_str)
+            .filter(|e| ["open", "new", "folder", "--", "minimize", "close"].iter().any(|p| e.starts_with(p))).collect()
+    }
+
+    #[test]
+    fn plans_an_editor_a_project_and_a_split() {
+        let text = "Open VS Code, open my project and split with terminal.";
+        // Everything at once.
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        assert!(chat.live(&mut d, text, true).unwrap().complete);
+        assert!(d.events.is_empty());
+        let reply = chat.answer(&mut d, text).unwrap();
+        assert_eq!(steps(&d), ["folder aether", "new", "open Alacritty.desktop"], "{reply}");
+        assert!(reply.contains("Opened aether in Visual Studio Code.") && reply.contains("Terminal are side by side"), "{reply}");
+        assert_eq!(d.windows.iter().map(|w| w.column).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        // Heard word by word. The editor starts early and then shows the project.
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        for part in ["Open VS Code,", "Open VS Code, open my", "Open VS Code, open my project"] {
+            chat.live(&mut d, part, false).unwrap();
+        }
+        assert_eq!(d.events, ["open vscode.desktop"]);
+        chat.answer(&mut d, text).unwrap();
+        assert_eq!(steps(&d), ["open vscode.desktop", "folder aether here", "new", "open Alacritty.desktop"]);
+        assert_eq!(d.windows.len(), 2);
+    }
+
+    #[test]
+    fn split_uses_open_windows_and_earlier_steps() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        d.launch("Alacritty.desktop").unwrap();
+        d.launch("org.mozilla.firefox.desktop").unwrap();
+        d.events.clear();
+        let reply = chat.answer(&mut d, "split firefox and terminal").unwrap();
+        assert!(steps(&d).is_empty(), "{reply}");
+        assert_eq!(d.windows.iter().map(|w| w.column).collect::<Vec<_>>(), [Some(2), Some(1)], "{reply}");
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        let reply = chat.answer(&mut d, "open firefox and vs code and split them").unwrap();
+        assert_eq!(steps(&d), ["open org.mozilla.firefox.desktop", "open vscode.desktop"], "{reply}");
+        assert!(reply.contains("Firefox and Visual Studio Code are side by side"), "{reply}");
+    }
+
+    #[test]
+    fn a_plan_is_checked_before_it_starts() {
+        for (text, why) in [
+            ("open firefox and then open the music project", "couldn't find a project"),
+            ("open firefox, make coffee", "don't know how"),
+            ("open firefox, open nothing", "couldn't match"),
+            ("close firefox and open terminal", "last step"),
+        ] {
+            let (mut chat, mut d) = (Chat::default(), Fake::default());
+            let reply = chat.answer(&mut d, text).unwrap();
+            assert!(reply.contains(why) && reply.contains("didn't start any step"), "{text}: {reply}");
+            assert!(d.events.is_empty(), "{text}");
+        }
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        let reply = chat.answer(&mut d, "open sound settings, open firefox, minimize it and close firefox").unwrap();
+        assert_eq!(steps(&d), ["--sound", "open org.mozilla.firefox.desktop", "minimize 1"], "{reply}");
+        assert!(reply.ends_with("Say yes or cancel."), "{reply}");
+        chat.answer(&mut d, "yes").unwrap();
+        assert!(d.windows.is_empty());
+    }
+
+    #[test]
+    fn finds_new_pages_and_kinds_of_apps() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        for text in ["open night light settings", "open blue light in settings", "open desktop and dock settings"] {
+            assert!(chat.answer(&mut d, text).unwrap().contains("Ferron Settings"), "{text}");
+        }
+        assert_eq!(d.events, ["--night-light", "--night-light", "--desktop-dock"]);
+        assert!(chat.answer(&mut d, "open headphones settings").unwrap_err().contains("Sound and Bluetooth"));
+        d.events.clear();
+        chat.live(&mut d, "open spreadsheet", false).unwrap();
+        assert!(d.events.is_empty());
+        chat.answer(&mut d, "open a spreadsheet").unwrap();
+        assert_eq!(d.events, ["open io.example.Orbit.desktop"]);
+        assert!(chat.answer(&mut d, "open planets").unwrap().contains("Orbit Sketch"));
+        assert_eq!(d.events.len(), 1);
+        chat.answer(&mut d, "1").unwrap();
+        assert_eq!(d.events.len(), 2);
+    }
+
+    #[test]
+    fn close_is_bound_to_the_confirmed_window() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        d.launch("EpicGamesLauncher.exe.desktop").unwrap();
+        d.windows[0].title = Some("Epic Games Launcher".into());
+        let request = "close Epic Games Launcher";
+        assert_eq!(chat.live(&mut d,request,true).unwrap(),Live::default());
+        assert!(chat.answer(&mut d,request).unwrap().contains("Say yes"));
+        chat.answer(&mut d,"cancel").unwrap();
+        assert_eq!(d.windows.len(),1);
+        chat.answer(&mut d,"close epic").unwrap();
+        d.windows[0].title = None;
+        assert!(chat.answer(&mut d,"yes").is_err());
+        chat.answer(&mut d,request).unwrap();
+        d.launch("Alacritty.desktop").unwrap();
+        assert!(chat.answer(&mut d,"yes").unwrap().starts_with("Closed"));
+        assert_eq!(d.windows.len(),1);
+        assert_eq!(d.windows[0].id,2);
     }
 
     #[test]

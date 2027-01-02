@@ -66,6 +66,56 @@ impl Page {
     pub fn label(self) -> &'static str {
         PAGES.iter().find(|p| p.0 == self).unwrap().1
     }
+
+    /// The options that open a page, the main one first. Ferron AI also uses them as names.
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Page::About => &["--about"],
+            Page::General => &["--general"],
+            Page::Wifi => &["--wifi"],
+            Page::Bluetooth => &["--bluetooth"],
+            Page::Ethernet => &["--ethernet", "--network"],
+            Page::Power => &["--power", "--battery"],
+            Page::Notifications => &["--notifications"],
+            Page::Credentials => &["--credentials", "--passwords"],
+            Page::Wallpaper => &["--wallpaper"],
+            Page::Display => &["--display"],
+            Page::Sound => &["--sound", "--audio"],
+            Page::Appearance => &["--appearance", "--theme"],
+            Page::Users => &["--users", "--accounts"],
+            Page::Pointer => &["--mouse", "--trackpad", "--touchpad", "--pointer"],
+            Page::KeyboardShortcuts => &["--keybinds", "--keyboard-shortcuts"],
+            Page::DesktopDock => &["--desktop-dock", "--dock"],
+            Page::TopBar => &["--topbar", "--menubar", "--panel"],
+            Page::Ai => &["--ai"],
+            Page::Widgets => &["--widgets", "--plugins"],
+        }
+    }
+
+    fn visible(self) -> bool {
+        self != Page::Ai || crate::ai::visible()
+    }
+
+    pub fn from_flag(flag: &str) -> Option<Self> {
+        PAGES
+            .iter()
+            .map(|p| p.0)
+            .find(|p| p.visible() && p.flags().contains(&flag))
+    }
+
+    /// Every page for Ferron AI, so it understands a new one without being changed.
+    pub fn list() -> serde_json::Value {
+        PAGES
+            .iter()
+            .filter(|p| p.0.visible())
+            .map(|&(page, name, ..)| {
+                let names: Vec<_> = page.flags().iter().map(|f| &f[2..]).collect();
+                serde_json::json!({
+                    "name": name, "flag": page.flags()[0], "names": names, "keywords": aliases(page)
+                })
+            })
+            .collect()
+    }
 }
 
 fn normalize(text: &str) -> String {
@@ -73,11 +123,14 @@ fn normalize(text: &str) -> String {
 }
 
 fn matches_search(page: Page, label: &str, query: &str) -> bool {
-    if query.is_empty() || normalize(label).contains(query) {
-        return true;
-    }
+    query.is_empty()
+        || normalize(label).contains(query)
+        || aliases(page).iter().any(|alias| alias.contains(query))
+}
 
-    let aliases: &[&str] = match page {
+/// What can be found on a page. Search and Ferron AI use it.
+fn aliases(page: Page) -> &'static [&'static str] {
+    match page {
         Page::Ai => &["aether", "reasoning", "llama.cpp", "gguf", "api", "models", "plugins", "integrations"],
         Page::Users => &[
             "user",
@@ -199,9 +252,7 @@ fn matches_search(page: Page, label: &str, query: &str) -> bool {
             "hotcorners",
         ],
         _ => &[],
-    };
-
-    aliases.iter().any(|alias| alias.contains(query))
+    }
 }
 
 pub fn show(ui: &mut Ui<'_>, page: &mut Page, search: &mut String) {
@@ -230,7 +281,7 @@ pub fn show(ui: &mut Ui<'_>, page: &mut Page, search: &mut String) {
                 let mut found = false;
 
                 for &(id, label, icon, color) in PAGES {
-                    if id == Page::Ai && !crate::ai::visible() { continue; }
+                    if !id.visible() { continue; }
                     if !matches_search(id, label, &query) {
                         continue;
                     }
@@ -309,6 +360,21 @@ mod tests {
     fn search_matches(page: Page, term: &str) -> bool {
         let query = normalize(term);
         matches_search(page, page.label(), &query)
+    }
+
+    #[test]
+    fn every_page_has_its_own_flags_and_is_listed() {
+        let mut flags: Vec<_> = PAGES.iter().flat_map(|p| p.0.flags()).collect();
+        let count = flags.len();
+        flags.sort();
+        flags.dedup();
+        assert_eq!(flags.len(), count);
+        assert!(Page::from_flag("--network") == Some(Page::Ethernet));
+        assert!(Page::from_flag("--list-pages").is_none());
+        let list = Page::list();
+        let visible = PAGES.iter().filter(|p| p.0.visible()).count();
+        assert_eq!(list.as_array().unwrap().len(), visible);
+        assert_eq!((&list[0]["name"], &list[0]["flag"]), (&"Wi-Fi".into(), &"--wifi".into()));
     }
 
     #[test]
