@@ -1,6 +1,7 @@
 //! Ferron file manager: CPU-rendered, and it gives its frame buffers back when idle.
 
 mod clipboard;
+mod dnd;
 mod format;
 mod model;
 mod ops;
@@ -21,6 +22,9 @@ use std::time::{Duration, Instant};
 use ferron_ui::font::Fonts;
 use ferron_ui::gfx::Canvas;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
+use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
+use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
 use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
@@ -71,6 +75,8 @@ enum Message {
     /// Files and bytes a disk usage scan has counted.
     Scanning(u64, u64, u64),
     Scanned(u64, Option<(usage::Node, u64)>),
+    /// The file list another app sent, and the folder it was dropped on.
+    Dropped(io::Result<Vec<u8>>, PathBuf),
 }
 
 struct Done {
@@ -81,11 +87,13 @@ struct Done {
     /// A folder just made, to be named.
     created: Option<PathBuf>,
     error: Option<String>,
+    /// What to say when it worked.
+    note: Option<String>,
 }
 
 impl Done {
     fn from(result: io::Result<()>) -> Self {
-        Self { select: None, moved: Vec::new(), created: None, error: result.err().map(|e| e.to_string()) }
+        Self { select: None, moved: Vec::new(), created: None, error: result.err().map(|e| e.to_string()), note: None }
     }
 }
 
@@ -161,6 +169,16 @@ struct App {
     sizing: Arc<AtomicBool>,
     usage: Option<usage::Session>,
     last_scan: u64,
+
+    compositor: CompositorState,
+    data_manager: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
+    press: Option<dnd::Press>,
+    drag: Option<dnd::Drag>,
+    /// The folder a drag over the window would drop into.
+    drop_hover: Option<PathBuf>,
+    /// Another app's drop that is still being read.
+    dropping: Option<DragOffer>,
 }
 
 impl App {
@@ -309,7 +327,8 @@ impl App {
         self.reveal_in_usage();
     }
 
-    fn click(&mut self, x: i32, y: i32, time: u32) {
+    fn click(&mut self, x: i32, y: i32, time: u32, serial: u32) {
+        self.press = None;
         let Some(hit) = self.hits.at(x * self.scale, y * self.scale).cloned() else { return };
         match hit {
             view::Hit::Usage => {
@@ -349,11 +368,17 @@ impl App {
                 let double = self
                     .last_click
                     .is_some_and(|(r, t)| r == row && time.wrapping_sub(t) <= DOUBLE_CLICK_MS);
-                self.browser.select(row);
+                let collapse = !double && self.browser.marked().is_some() && self.browser.is_selected(row);
+                if !collapse {
+                    self.browser.select(row);
+                }
                 self.last_click = Some((row, time));
                 self.dirty = true;
                 if double {
                     self.activate();
+                } else {
+                    let at = (f64::from(x), f64::from(y));
+                    self.press = Some(dnd::Press { at, serial, row, collapse });
                 }
             }
             view::Hit::Row(_) => {}
@@ -387,6 +412,7 @@ impl App {
                     }
                 }
             }
+            Message::Dropped(list, into) => self.dropped(list, into),
             Message::Progress(bytes) => {
                 if let Some(running) = &mut self.running {
                     running.copied = bytes;
@@ -475,6 +501,8 @@ impl App {
         }
         if let Some(error) = done.error {
             self.notice = Some((error, true));
+        } else if let Some(note) = done.note {
+            self.notice = Some((note, false));
         }
         let dir = self.browser.dir.clone();
         let here = |p: &PathBuf| p.parent() == Some(dir.as_path());
@@ -716,14 +744,24 @@ impl App {
         self.changed();
     }
 
-    fn pointer_event(&mut self, event: &PointerEvent) {
+    fn pointer_event(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {
         match event.kind {
-            PointerEventKind::Press { button, time, .. } => match button {
+            PointerEventKind::Motion { .. } => self.drag_motion(event.position.0, event.position.1, qh),
+            PointerEventKind::Release { button: BTN_LEFT, .. } => {
+                if let Some(press) = self.press.take()
+                    && press.collapse
+                {
+                    self.browser.select(press.row);
+                    self.dirty = true;
+                }
+            }
+            PointerEventKind::Leave { .. } => self.press = None,
+            PointerEventKind::Press { button, time, serial } => match button {
                 _ if self.rename.take().is_some() => self.dirty = true,
                 BTN_SIDE | BTN_BACK if self.usage.is_some() => self.close_usage(),
                 BTN_SIDE | BTN_BACK => self.navigate(Browser::go_back),
                 BTN_EXTRA | BTN_FORWARD => self.navigate(Browser::go_forward),
-                BTN_LEFT => self.click(event.position.0 as i32, event.position.1 as i32, time),
+                BTN_LEFT => self.click(event.position.0 as i32, event.position.1 as i32, time, serial),
                 _ => {}
             },
             PointerEventKind::Axis { time, horizontal, vertical, source } => {
@@ -802,6 +840,20 @@ impl App {
         let scale = self.scale;
         self.hits =
             view::draw(&mut canvas, &mut self.fonts, &self.browser, &over, &self.colors, first, scale);
+
+        if let Some(target) = &self.drop_hover {
+            let browser = &self.browser;
+            let is_target = |hit: &view::Hit| match hit {
+                view::Hit::Folder(dir) => dir == target,
+                view::Hit::Row(row) => {
+                    browser.row(*row).is_some_and(|e| e.is_dir && browser.dir.join(&e.name) == *target)
+                }
+                _ => false,
+            };
+            for (rect, _) in self.hits.areas().filter(|(_, hit)| is_target(hit)) {
+                canvas.stroke_rounded_rect(*rect, (6 * scale) as f32, (2 * scale) as f32, self.colors.folder);
+            }
+        }
 
         let surface = self.window.wl_surface();
         surface.set_buffer_scale(self.scale);
@@ -894,9 +946,12 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         factor: i32,
     ) {
+        if surface != self.window.wl_surface() {
+            return;
+        }
         self.scale = factor.max(1);
         self.release_buffers();
         self.dirty = true;
@@ -990,6 +1045,7 @@ impl SeatHandler for App {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
+            self.data_device = self.data_manager.as_ref().map(|m| m.get_data_device(qh, &seat));
         }
     }
 
@@ -1096,12 +1152,15 @@ impl PointerHandler for App {
     fn pointer_frame(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
+        // The drag icon is a surface of ours too.
         for event in events {
-            self.pointer_event(event);
+            if &event.surface == self.window.wl_surface() {
+                self.pointer_event(event, qh);
+            }
         }
     }
 }
@@ -1220,6 +1279,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sizing: Arc::default(),
         usage: None,
         last_scan: 0,
+        data_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        compositor,
+        data_device: None,
+        press: None,
+        drag: None,
+        drop_hover: None,
+        dropping: None,
     };
 
     while !app.exit {

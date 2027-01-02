@@ -103,7 +103,7 @@ pub fn clear() {
     let _ = Command::new("wl-copy").arg("--clear").status();
 }
 
-fn list(paths: &[PathBuf]) -> String {
+pub fn list(paths: &[PathBuf]) -> String {
     let mut out = String::new();
     for path in paths {
         out.push_str("file://");
@@ -120,7 +120,7 @@ fn list(paths: &[PathBuf]) -> String {
 }
 
 /// The local files in a URI list.
-fn parse(list: &[u8]) -> Vec<PathBuf> {
+pub fn parse(list: &[u8]) -> Vec<PathBuf> {
     let lines = list.split(|&b| b == b'\n').map(<[u8]>::trim_ascii);
     lines
         .filter_map(|line| {

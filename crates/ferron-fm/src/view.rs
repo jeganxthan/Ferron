@@ -40,6 +40,10 @@ pub enum Hit {
 pub struct Hits(Vec<(Rect, Hit)>);
 
 impl Hits {
+    pub fn areas(&self) -> impl Iterator<Item = &(Rect, Hit)> {
+        self.0.iter()
+    }
+
     /// In physical pixels. What was drawn last is on top.
     pub fn at(&self, x: i32, y: i32) -> Option<&Hit> {
         self.0
