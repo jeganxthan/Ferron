@@ -7,6 +7,8 @@ mod operations;
 mod memory;
 #[path = "terminal.rs"]
 mod terminal;
+#[path = "web.rs"]
+mod web;
 #[path = "plan.rs"]
 pub(crate) mod plan;
 #[path="window_names.rs"]
@@ -23,7 +25,7 @@ use ferron_ipc::{Action as Ipc, WorkspaceReferenceArg};
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
-const HELP: &str = "Try: Open an installed app by name · Open a new terminal · Switch to the other terminal · Switch to workspace 2 · How many apps are open? · Minimize it · Restore it · Make it fullscreen · Float this window. Try “tile all windows”, “float all windows”, “left left”, “right twice” or “scan Brave and explain”. Ask questions directly or say “Search the web for Rust tutorials”. Type forget to clear memory or exit to leave.";
+const HELP: &str = "Try: Open an installed app by name · Open a new terminal · Switch to the other terminal · Switch to workspace 2 · How many apps are open? · Minimize it · Restore it · Make it fullscreen · Float this window. Try “tile all windows”, “float all windows”, “left left”, “right twice” or “scan Brave and explain”. Ask questions directly or say “Search the web for Rust tutorials”. “Open the browser and search for Rust tutorials” uses Ferron Browser. Type forget to clear memory or exit to leave.";
 const EXECUTE: Mode = Mode::Execute {
     confirmed_close: None,
 };
@@ -310,6 +312,15 @@ impl Chat {
             live.complete = idle;
             return Ok(live);
         }
+        if web::unfinished(text) {
+            // The browser may open early, but the search runs with the finished text.
+            return Ok(live);
+        }
+        if web::parse(text) == Some(web::Ask::Open) && self.started.is_empty() && live::parse(&d.apps()?, &live::clauses(text).concat()).is_none() {
+            // "The browser" is Ferron Browser, even if there are others.
+            live.complete = idle;
+            return Ok(live);
+        }
         if operations::defer(text) {
             // Nothing runs early here, but a clear plan needs no Enter.
             return if idle && operations::parse(text).is_none() { self.planned(d, text) } else { Ok(live) };
@@ -481,6 +492,10 @@ impl Chat {
             self.topic = before;
             return reply;
         }
+        if !waits && let Some(reply) = self.web(d, text, &before) {
+            self.choices.clear();
+            return reply;
+        }
         // Corrections such as "no, I mean the language".
         if !waits && self.choices.is_empty() && let memory::Topic::Search(last) = &before {
             match memory::correction(text, last) {
@@ -553,6 +568,11 @@ impl Chat {
                 .find_map(|end| rest.strip_suffix(end))?;
             matches!(what, "it" | "this" | "that" | "them" | "the results" | "the search").then(|| last.clone())?
         };
+        match self.browser(d, Some(&web::search_page(&query))) {
+            Ok(true) => return Some(Ok(format!("Searching for “{query}” in Ferron Browser."))),
+            Ok(false) => {}
+            Err(error) => return Some(Err(error)),
+        }
         let url = reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query.as_str())]);
         Some(match url {
             Ok(url) => d.open_url(url.as_str()).map(|_| format!("Searching for “{query}” in your browser.")),
@@ -1115,6 +1135,7 @@ mod tests {
         events: Vec<String>,
         active: u8,
         ignore_move: bool,
+        has_browser: bool,
     }
     #[test]
     fn monitor_commands_use_real_output_names() {
@@ -1149,6 +1170,15 @@ mod tests {
         fn open_url(&mut self, url: &str) -> Result<()> {
             self.events.push(url.into());
             Ok(())
+        }
+        fn browser(&mut self, address: Option<&str>, starting: bool) -> Result<bool> {
+            if self.has_browser {
+                if !starting && !self.windows.iter().any(|w| w.app_id.as_deref() == Some("ferron-browser")) {
+                    self.launch(ferron_ai::BROWSER)?;
+                }
+                self.events.extend(address.map(str::to_owned));
+            }
+            Ok(self.has_browser)
         }
         fn folders(&mut self, name: &str, inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
             if let Some(inside) = inside {
@@ -1191,7 +1221,9 @@ mod tests {
                     keywords: if id == "io.example.Orbit" { vec!["planets".into()] } else { Vec::new() },
                     ..Default::default()
                 })
-                .into())
+                .into_iter()
+                .chain(self.has_browser.then(|| ferron_ai::App { id: ferron_ai::BROWSER.into(), name: "Ferron Browser".into(), ..Default::default() }))
+                .collect())
         }
         fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
             let mut all: Vec<_> = (1..=2).map(|idx| ferron_ipc::Workspace {
@@ -1389,6 +1421,40 @@ mod tests {
         assert_eq!(chat.answer(&mut d, "no").unwrap(), "Okay.");
         let _ = chat.answer(&mut d, "yes");
         assert_eq!(d.events, ["https://duckduckgo.com/?q=rust+%26+c", "https://duckduckgo.com/?q=aether"]);
+    }
+
+    #[test]
+    fn searches_in_ferron_browser() {
+        let page = |q: &str| format!("https://html.duckduckgo.com/html/?q={q}");
+        let (mut chat, mut d) = (Chat::default(), Fake { has_browser: true, ..Default::default() });
+        let text = "Open this browser and search for Rust & C";
+        for part in ["open this browser and", "open this browser and search for ru", text] {
+            assert!(!chat.live(&mut d, part, true).unwrap().complete, "{part}");
+        }
+        assert!(d.events.is_empty());
+        assert_eq!(chat.answer(&mut d, text).unwrap(), "Searching for “Rust & C” in Ferron Browser.");
+        assert_eq!(d.events, ["open ferron-browser.desktop".to_owned(), page("Rust+%26+C")]);
+        // It goes on there, and the same window is used.
+        d.events.clear();
+        chat.answer(&mut d, "search for cats").unwrap();
+        chat.answer(&mut d, "open example.com in the browser").unwrap();
+        assert_eq!(d.events, [page("cats"), "https://example.com".into()]);
+        d.events.clear();
+        assert!(chat.live(&mut d, "open the browser", true).unwrap().complete);
+        assert_eq!(chat.answer(&mut d, "open the browser").unwrap(), "Opening Ferron Browser.");
+        assert!(d.events.is_empty());
+        // Started while the sentence was still coming: only once.
+        let (mut early, mut fresh) = (Chat::default(), Fake { has_browser: true, ..Default::default() });
+        early.live(&mut fresh, "open ferron browser", false).unwrap();
+        early.live(&mut fresh, "open ferron browser and search for cats", true).unwrap();
+        early.answer(&mut fresh, "Open Ferron Browser and search for cats.").unwrap();
+        assert_eq!(fresh.events, ["open ferron-browser.desktop".to_owned(), page("cats")]);
+        // After an offer, and without the browser.
+        chat.pending_browse = Some("aether".into());
+        chat.answer(&mut d, "yes").unwrap();
+        assert_eq!(d.events, [page("aether")]);
+        d.has_browser = false;
+        assert!(chat.web(&mut d, text, &memory::Topic::None).is_none());
     }
 
     #[test]

@@ -421,7 +421,7 @@ binds {
     Super+Shift+O hotkey-overlay-title="Recognize Text (OCR)" { spawn "ferron-ocr"; }
     Super+Alt+L hotkey-overlay-title="Lock the Screen" { spawn "ferron-shell" "--lock"; }
     // Tap Super+Alt on its own. Other Super+Alt shortcuts keep working.
-    Super+Alt hotkey-overlay-title="Ask Ferron AI" { release { spawn "ferron-shell" "--island"; }; }
+    Super+Alt hotkey-overlay-title="Ask Aether AI" { release { spawn "ferron-shell" "--island"; }; }
     Super+Alt+Space repeat=false hotkey-overlay-title="Hear or Stop Ferron AI" { spawn "ferron-shell" "--island-speak"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.

@@ -1133,7 +1133,7 @@ impl ShellApp {
         } else if voice.listening() {
             "Listening…"
         } else if island.answer.is_empty() {
-            "Ask Ferron anything…"
+            "Ask Aether anything…"
         } else {
             "Ask a follow-up…"
         };
@@ -1562,7 +1562,7 @@ mod tests {
         let id = history.add("How many emails did I get today?", "You received 20 emails today. 20 unread, 0 important.", false);
         for (name, w, h, text, busy) in [
             ("1-rest", 120., 25., "", false),
-            ("2-opening", 330., 46., "Ask Ferron anything…", false),
+            ("2-opening", 330., 46., "Ask Aether anything…", false),
             ("3-open", 520., 58., "Listening…", false),
             ("4-thinking", 520., 58., "What is Rust?", true),
             ("6-format", 520., INPUT_HEIGHT + formatted.view(), "Ask a follow-up…", false),

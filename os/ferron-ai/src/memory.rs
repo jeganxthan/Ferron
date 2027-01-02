@@ -9,6 +9,8 @@ pub(super) enum Topic {
     Search(String),
     /// A question for the reasoning model.
     Talk,
+    /// Ferron Browser, so "search for cats" goes on there.
+    Browser,
     /// A command with a number. "{}" stands for the number.
     Number { command: String, n: usize },
 }

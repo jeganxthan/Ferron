@@ -361,6 +361,15 @@ programs with unrelated pages, so only pages that mention the words of the searc
 Pages for adults are always left out. If nothing fits, Ferron AI offers to open the search
 in the browser. `ferron-ai search "rust async tutorial"` shows the results of a search.
 
+### Ferron Browser
+
+With Ferron Browser installed, “Open the browser and search for Rust tutorials”, “Search Rust
+tutorials in the browser” and “Open github.com in the browser” show the page there
+(`src/web.rs`, `src/control.rs`). A browser that is open gets a new tab and comes to the
+front. Right after that, “search for …” goes on in the browser. Otherwise “search for …”
+still answers in the chat. Only the user's own words are sent, never text from a page or a
+model. Without Ferron Browser, searches open in the default browser when offered.
+
 ### Personality
 
 Settings → Ferron AI → Personality sets the name that the assistant uses for you and its

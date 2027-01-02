@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod control;
 mod discovery;
 pub use discovery::{Project, SettingsPage};
 
@@ -76,6 +77,9 @@ pub enum Mode {
     },
 }
 
+/// The desktop entry of Ferron Browser.
+pub const BROWSER: &str = "ferron-browser.desktop";
+
 pub trait Desktop {
     fn settings_page(&mut self, _flag: &str) -> Result<()> {
         Err("Ferron Settings is unavailable.".into())
@@ -89,6 +93,11 @@ pub trait Desktop {
     /// Opens a web address in the default browser.
     fn open_url(&mut self, _url: &str) -> Result<()> {
         Err("Opening a browser is unavailable.".into())
+    }
+    /// Shows an address in Ferron Browser and starts it if needed, unless it is `starting` already.
+    /// `false` if it is not installed.
+    fn browser(&mut self, _address: Option<&str>, _starting: bool) -> Result<bool> {
+        Ok(false)
     }
     /// Folders that fit a name, below another one or below home. More than one means that the name is not clear.
     fn folders(&mut self, _name: &str, _inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
@@ -158,6 +167,20 @@ impl Desktop for Ferron {
     }
     fn open_url(&mut self, url: &str) -> Result<()> {
         apps_helper(&["--open-url".as_ref(), url.as_ref()])
+    }
+    fn browser(&mut self, address: Option<&str>, starting: bool) -> Result<bool> {
+        if let Some(stream) = control::connect() {
+            return address.map_or(Ok(()), |url| control::open(stream, url)).map(|_| true);
+        }
+        if !starting {
+            if !self.apps()?.iter().any(|a| a.id == BROWSER) {
+                return Ok(false);
+            }
+            self.launch(BROWSER)?;
+        }
+        let Some(url) = address else { return Ok(true) };
+        let stream = control::wait().ok_or("Ferron Browser didn't start in time.")?;
+        control::open(stream, url).map(|_| true)
     }
     fn folders(&mut self, name: &str, inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
         discovery::folders(name, inside)
