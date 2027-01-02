@@ -34,16 +34,28 @@ impl Transfer {
     }
 
     pub fn clashes(&self) -> usize {
-        self.paths.iter().filter(|p| self.taken(p).is_some()).count()
+        self.paths
+            .iter()
+            .filter(|p| self.taken(p).is_some())
+            .count()
     }
 
     /// Runs it, or hands it back to be asked about if `policy` is needed.
-    pub fn run(self, policy: Option<Policy>, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Done {
+    pub fn run(
+        self,
+        policy: Option<Policy>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(u64),
+    ) -> Done {
         if policy.is_none() && self.clashes() > 0 {
-            return Done { ask: Some(self), ..Done::from(Ok(())) };
+            return Done {
+                ask: Some(self),
+                ..Done::from(Ok(()))
+            };
         }
         let mut done = Done::from(Ok(()));
-        let (mut before, mut replaced, mut moved, mut added) = (0, Vec::new(), Vec::new(), Vec::new());
+        let (mut before, mut replaced, mut moved, mut added) =
+            (0, Vec::new(), Vec::new(), Vec::new());
         let mut skipped = 0;
         for (i, from) in self.paths.iter().enumerate() {
             let mut item = 0;
@@ -100,7 +112,10 @@ impl Transfer {
                 0 => String::new(),
                 n => format!(", skipped {n}"),
             };
-            done.note = Some(format!("{verb} {count} to {}{skipped}", self.into.display()));
+            done.note = Some(format!(
+                "{verb} {count} to {}{skipped}",
+                self.into.display()
+            ));
         }
         let mut steps = Vec::new();
         if !replaced.is_empty() {
@@ -146,7 +161,12 @@ mod tests {
         assert_eq!(kept.select, Some(d.join("into/a (2)")));
         assert_eq!(fs::read_to_string(d.join("into/a")).unwrap(), "old");
         // Onto itself is no clash.
-        let own = Transfer { paths: vec![d.join("into/a")], into: d.join("into"), moving: true, announce: false };
+        let own = Transfer {
+            paths: vec![d.join("into/a")],
+            into: d.join("into"),
+            moving: true,
+            announce: false,
+        };
         assert_eq!(own.clashes(), 0);
         fs::remove_dir_all(&d).unwrap();
     }

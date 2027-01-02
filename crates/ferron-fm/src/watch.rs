@@ -38,7 +38,10 @@ impl Watcher {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the descriptor is new and nothing else owns it.
-        Ok(Self { fd: Rc::new(unsafe { OwnedFd::from_raw_fd(fd) }), watched: None })
+        Ok(Self {
+            fd: Rc::new(unsafe { OwnedFd::from_raw_fd(fd) }),
+            watched: None,
+        })
     }
 
     /// Watches `dir` in place of the folder watched before.
@@ -50,7 +53,9 @@ impl Watcher {
             // SAFETY: no pointers are passed.
             unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), old) };
         }
-        let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else { return };
+        let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
+            return;
+        };
         // SAFETY: `path` is a terminated string that outlives the call.
         let id = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), path.as_ptr(), CHANGES) };
         self.watched = (id >= 0).then(|| (id, dir.to_path_buf()));
@@ -63,12 +68,21 @@ impl Watcher {
         let mut buffer = [0_u8; 4096];
         loop {
             // SAFETY: at most `buffer.len()` bytes are written into `buffer`.
-            let read = unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-            let Ok(read @ 1..) = usize::try_from(read) else { return changed };
+            let read = unsafe {
+                libc::read(
+                    self.fd.as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            let Ok(read @ 1..) = usize::try_from(read) else {
+                return changed;
+            };
             // Each event is four 32-bit fields, the last giving the name's length.
             let mut at = 0;
             while at + 16 <= read {
-                let field = |i: usize| u32::from_ne_bytes(std::array::from_fn(|b| buffer[at + i * 4 + b]));
+                let field =
+                    |i: usize| u32::from_ne_bytes(std::array::from_fn(|b| buffer[at + i * 4 + b]));
                 let (id, mask, length) = (field(0) as i32, field(1), field(3) as usize);
                 let lost = mask & libc::IN_Q_OVERFLOW != 0;
                 changed |= lost || (Some(id) == current && mask & CHANGES != 0);

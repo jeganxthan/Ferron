@@ -3,8 +3,8 @@
 mod apps;
 mod clipboard;
 mod dnd;
-mod menu;
 mod format;
+mod menu;
 mod model;
 mod ops;
 mod paste;
@@ -16,9 +16,9 @@ mod usage;
 mod view;
 mod watch;
 
-use std::path::Path;
 use std::collections::HashMap;
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -36,7 +36,9 @@ use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
 use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
+use smithay_client_toolkit::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, Mode, PostAction,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
@@ -118,7 +120,15 @@ struct Done {
 
 impl Done {
     fn from(result: io::Result<()>) -> Self {
-        Self { select: None, moved: Vec::new(), created: None, error: result.err().map(|e| e.to_string()), note: None, undo: None, ask: None }
+        Self {
+            select: None,
+            moved: Vec::new(),
+            created: None,
+            error: result.err().map(|e| e.to_string()),
+            note: None,
+            undo: None,
+            ask: None,
+        }
     }
 }
 
@@ -139,7 +149,13 @@ struct Clip {
 /// hold when `cat` sees its input close, so it cannot outlive this process.
 fn inhibit_idle() -> Option<Child> {
     Command::new("systemd-inhibit")
-        .args(["--what=idle", "--mode=block", "--who=ferron-fm", "--why=Copying files", "cat"])
+        .args([
+            "--what=idle",
+            "--mode=block",
+            "--who=ferron-fm",
+            "--why=Copying files",
+            "cat",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -273,13 +289,23 @@ impl App {
         if self.browser.loading() {
             return;
         }
-        let Some(entry) = self.browser.row(row).filter(|e| e.is_dir) else { return };
+        let Some(entry) = self.browser.row(row).filter(|e| e.is_dir) else {
+            return;
+        };
         let path = self.browser.dir.join(&entry.name);
         self.stop_sizing();
         self.sizing = Arc::new(AtomicBool::new(false));
-        self.sizes.insert(path.clone(), view::Size { bytes: 0, done: false, counted: sizes::now() });
+        self.sizes.insert(
+            path.clone(),
+            view::Size {
+                bytes: 0,
+                done: false,
+                counted: sizes::now(),
+            },
+        );
         self.dirty = true;
-        let (cancel, sender, store) = (self.sizing.clone(), self.sender.clone(), self.store.clone());
+        let (cancel, sender, store) =
+            (self.sizing.clone(), self.sender.clone(), self.store.clone());
         let worker = std::thread::spawn(move || {
             let mut last = Instant::now();
             // Only recent listings are trusted: enough to carry on where an
@@ -315,11 +341,18 @@ impl App {
         self.rechecking = Arc::new(AtomicBool::new(false));
         let dir = self.browser.dir.clone();
         // Coming straight back is not worth another walk.
-        let recheck = !self.checked.get(&dir).is_some_and(|t| t.elapsed() < RECHECK_AFTER);
+        let recheck = !self
+            .checked
+            .get(&dir)
+            .is_some_and(|t| t.elapsed() < RECHECK_AFTER);
         if recheck {
             self.checked.insert(dir.clone(), Instant::now());
         }
-        let (cancel, sender, store) = (self.rechecking.clone(), self.sender.clone(), self.store.clone());
+        let (cancel, sender, store) = (
+            self.rechecking.clone(),
+            self.sender.clone(),
+            self.store.clone(),
+        );
         let worker = std::thread::spawn(move || {
             let known = store.load(|p| p.parent() == Some(&dir));
             if known.is_empty() {
@@ -385,7 +418,9 @@ impl App {
     /// Keeps the selected row of the tree on screen.
     fn reveal_in_usage(&mut self) {
         let rows = self.rows_on_screen().max(1);
-        let Some(session) = &mut self.usage else { return };
+        let Some(session) = &mut self.usage else {
+            return;
+        };
         let count = session.rows().len();
         session.selected = session.selected.min(count.saturating_sub(1));
         let first = session.scroll as usize;
@@ -400,14 +435,18 @@ impl App {
 
     /// Leaves the tree for the folder holding the selected row.
     fn show_in_folder(&mut self) {
-        let Some((dir, name)) = self.usage.as_mut().and_then(usage::Session::location) else { return };
+        let Some((dir, name)) = self.usage.as_mut().and_then(usage::Session::location) else {
+            return;
+        };
         self.navigate(|b| b.open_dir_selecting(dir, name));
     }
 
     fn usage_key(&mut self, sym: Keysym) {
         let Modifiers { ctrl, alt, .. } = self.modifiers;
         let page = self.rows_on_screen().max(1) as isize;
-        let Some(session) = &mut self.usage else { return };
+        let Some(session) = &mut self.usage else {
+            return;
+        };
         let mut by = 0_isize;
         match sym {
             Keysym::q | Keysym::w if ctrl => return self.close(),
@@ -487,7 +526,8 @@ impl App {
                 let double = self
                     .last_click
                     .is_some_and(|(r, t)| r == row && time.wrapping_sub(t) <= DOUBLE_CLICK_MS);
-                let collapse = !double && self.browser.marked().is_some() && self.browser.is_selected(row);
+                let collapse =
+                    !double && self.browser.marked().is_some() && self.browser.is_selected(row);
                 if !collapse {
                     self.browser.select(row);
                 }
@@ -497,7 +537,12 @@ impl App {
                     self.activate();
                 } else {
                     let at = (f64::from(x), f64::from(y));
-                    self.press = Some(dnd::Press { at, serial, row, collapse });
+                    self.press = Some(dnd::Press {
+                        at,
+                        serial,
+                        row,
+                        collapse,
+                    });
                 }
             }
             view::Hit::Row(_) => {}
@@ -506,7 +551,9 @@ impl App {
 
     /// Lets sorting by size see counted folders.
     fn resize(&mut self, sizes: Vec<(PathBuf, u64)>) {
-        let names = sizes.into_iter().filter_map(|(p, bytes)| Some((p.file_name()?.to_owned(), bytes)));
+        let names = sizes
+            .into_iter()
+            .filter_map(|(p, bytes)| Some((p.file_name()?.to_owned(), bytes)));
         if self.browser.set_folder_sizes(names) {
             // Rows moved under the pointer.
             self.press = None;
@@ -569,7 +616,8 @@ impl App {
                     self.scroll = 0.0;
                     self.rename = None;
                     self.sizes.clear();
-                    self.window.set_title(self.browser.dir.display().to_string());
+                    self.window
+                        .set_title(self.browser.dir.display().to_string());
                 }
                 if quiet {
                     // Stay where the user has scrolled to; rows may have moved.
@@ -612,7 +660,9 @@ impl App {
             }
             Message::Scanned(id, tree) => {
                 // A reply for a view that was closed is dropped here.
-                let Some(session) = self.usage.as_mut().filter(|s| s.id == id) else { return };
+                let Some(session) = self.usage.as_mut().filter(|s| s.id == id) else {
+                    return;
+                };
                 match tree {
                     Some((root, unreadable)) => {
                         session.root = Some(root);
@@ -627,14 +677,19 @@ impl App {
             }
             Message::Size(path, bytes, done) => {
                 // Late replies for a cancelled folder find no entry.
-                let Some(size) = self.sizes.get_mut(&path) else { return };
+                let Some(size) = self.sizes.get_mut(&path) else {
+                    return;
+                };
                 let asked = !size.done;
                 size.bytes = bytes;
                 self.dirty = true;
                 if let Some((counted, complete)) = done {
                     (size.done, size.counted) = (true, counted);
                     if asked && !complete {
-                        self.notice = Some(("Some files could not be read; the size is a minimum".into(), true));
+                        self.notice = Some((
+                            "Some files could not be read; the size is a minimum".into(),
+                            true,
+                        ));
                     }
                     self.resize(vec![(path, bytes)]);
                 }
@@ -644,7 +699,11 @@ impl App {
                 let known: Vec<_> = known.into_iter().filter(|(p, ..)| here(p)).collect();
                 for (path, bytes, counted) in &known {
                     // One being counted right now is newer.
-                    let size = view::Size { bytes: *bytes, done: true, counted: *counted };
+                    let size = view::Size {
+                        bytes: *bytes,
+                        done: true,
+                        counted: *counted,
+                    };
                     self.sizes.entry(path.clone()).or_insert(size);
                 }
                 self.dirty = true;
@@ -666,7 +725,12 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let inhibitor = inhibit.then(inhibit_idle).flatten();
         self.close_warned = false;
-        self.running = Some(Running { label, copied: 0, cancel: cancel.clone(), inhibitor });
+        self.running = Some(Running {
+            label,
+            copied: 0,
+            cancel: cancel.clone(),
+            inhibitor,
+        });
         self.notice = None;
         self.dirty = true;
         let sender = self.sender.clone();
@@ -722,7 +786,8 @@ impl App {
         // Files were changed here: look again.
         self.sizes_for = None;
         self.checked.clear();
-        self.browser.reload(select.and_then(|p| p.file_name().map(ToOwned::to_owned)));
+        self.browser
+            .reload(select.and_then(|p| p.file_name().map(ToOwned::to_owned)));
         self.dirty = true;
         // Closing was waiting for this.
         self.exit |= self.closing;
@@ -742,7 +807,10 @@ impl App {
             }
             Some(_) => {
                 self.close_warned = true;
-                self.notice = Some(("Still working. Close again to cancel and quit.".into(), true));
+                self.notice = Some((
+                    "Still working. Close again to cancel and quit.".into(),
+                    true,
+                ));
                 self.dirty = true;
             }
         }
@@ -794,7 +862,13 @@ impl App {
                     None => return Done::from(Err(e)),
                 },
             };
-            paste::Transfer { paths, into, moving, announce: false }.run(None, cancel, progress)
+            paste::Transfer {
+                paths,
+                into,
+                moving,
+                announce: false,
+            }
+            .run(None, cancel, progress)
         });
     }
 
@@ -807,7 +881,10 @@ impl App {
         self.start(label, false, move |_, _| {
             let mut done = Done::from(ops::trash(&paths));
             // Some may have gone even if others failed.
-            let gone: Vec<PathBuf> = paths.into_iter().filter(|p| p.symlink_metadata().is_err()).collect();
+            let gone: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| p.symlink_metadata().is_err())
+                .collect();
             done.undo = (!gone.is_empty()).then_some(undo::Step::Trashed(gone));
             done
         });
@@ -883,8 +960,12 @@ impl App {
             self.dirty = true;
             return;
         }
-        let Some(path) = self.browser.selected_path() else { return };
-        let Some(entry) = self.browser.row(self.browser.selected) else { return };
+        let Some(path) = self.browser.selected_path() else {
+            return;
+        };
+        let Some(entry) = self.browser.row(self.browser.selected) else {
+            return;
+        };
         if self.running.is_none() {
             self.rename = Some((path, TextField::for_name(&entry.label, entry.is_dir)));
             self.notice = None;
@@ -893,25 +974,34 @@ impl App {
     }
 
     fn commit_rename(&mut self) {
-        let Some((path, field)) = self.rename.take() else { return };
+        let Some((path, field)) = self.rename.take() else {
+            return;
+        };
         self.dirty = true;
         // Unchanged, including a name that is not valid UTF-8.
-        if path.file_name().is_some_and(|n| n.to_string_lossy() == field.text) {
+        if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == field.text)
+        {
             return;
         }
-        self.start("Renaming".into(), false, move |_, _| match ops::rename(&path, &field.text) {
-            Ok(to) => Done {
-                undo: Some(undo::Step::Moved(vec![(path, to.clone())])),
-                select: Some(to),
-                ..Done::from(Ok(()))
-            },
-            Err(e) => Done::from(Err(e)),
+        self.start("Renaming".into(), false, move |_, _| {
+            match ops::rename(&path, &field.text) {
+                Ok(to) => Done {
+                    undo: Some(undo::Step::Moved(vec![(path, to.clone())])),
+                    select: Some(to),
+                    ..Done::from(Ok(()))
+                },
+                Err(e) => Done::from(Err(e)),
+            }
         });
     }
 
     fn rename_key(&mut self, event: &KeyEvent, repeat: bool) {
         let Modifiers { ctrl, alt, .. } = self.modifiers;
-        let Some((_, field)) = &mut self.rename else { return };
+        let Some((_, field)) = &mut self.rename else {
+            return;
+        };
         match event.keysym {
             Keysym::Return | Keysym::KP_Enter if !repeat => return self.commit_rename(),
             Keysym::Escape => self.rename = None,
@@ -938,8 +1028,14 @@ impl App {
     }
 
     fn activate(&mut self) {
-        let Some(path) = self.browser.selected_path() else { return };
-        if self.browser.row(self.browser.selected).is_some_and(|e| e.is_dir) {
+        let Some(path) = self.browser.selected_path() else {
+            return;
+        };
+        if self
+            .browser
+            .row(self.browser.selected)
+            .is_some_and(|e| e.is_dir)
+        {
             self.navigate(|b| b.open_dir(path));
         } else {
             open_external(path);
@@ -947,7 +1043,9 @@ impl App {
     }
 
     fn key(&mut self, event: &KeyEvent, repeat: bool) {
-        let Modifiers { ctrl, alt, logo, .. } = self.modifiers;
+        let Modifiers {
+            ctrl, alt, logo, ..
+        } = self.modifiers;
         if logo {
             return;
         }
@@ -987,7 +1085,10 @@ impl App {
             // Not on repeat: a held key must not act on file after file.
             Keysym::v if ctrl && !repeat => return self.paste(),
             Keysym::Delete if !repeat && !ctrl && !alt && self.in_trash() => {
-                self.notice = Some(("Already in the Trash. Right-click to restore.".into(), false));
+                self.notice = Some((
+                    "Already in the Trash. Right-click to restore.".into(),
+                    false,
+                ));
             }
             Keysym::Delete if !repeat && !ctrl && !alt => return self.trash(),
             Keysym::F2 => return self.start_rename(),
@@ -1016,7 +1117,12 @@ impl App {
                 return;
             }
             Keysym::BackSpace => self.browser.pop_query(),
-            Keysym::Up | Keysym::Down | Keysym::Page_Up | Keysym::Page_Down | Keysym::Home | Keysym::End => {
+            Keysym::Up
+            | Keysym::Down
+            | Keysym::Page_Up
+            | Keysym::Page_Down
+            | Keysym::Home
+            | Keysym::End => {
                 let by = match sym {
                     Keysym::Up => -1,
                     Keysym::Down => 1,
@@ -1026,13 +1132,16 @@ impl App {
                     _ => isize::MAX,
                 };
                 if shift {
-                    self.browser.extend_to(self.browser.selected.saturating_add_signed(by));
+                    self.browser
+                        .extend_to(self.browser.selected.saturating_add_signed(by));
                 } else {
                     self.browser.move_selection(by);
                 }
             }
             _ => {
-                let Some(text) = event.utf8.as_deref() else { return };
+                let Some(text) = event.utf8.as_deref() else {
+                    return;
+                };
                 if ctrl || alt || text.chars().all(char::is_control) {
                     return;
                 }
@@ -1055,8 +1164,12 @@ impl App {
                     self.dirty = true;
                 }
             }
-            PointerEventKind::Motion { .. } => self.drag_motion(event.position.0, event.position.1, qh),
-            PointerEventKind::Release { button: BTN_LEFT, .. } => {
+            PointerEventKind::Motion { .. } => {
+                self.drag_motion(event.position.0, event.position.1, qh)
+            }
+            PointerEventKind::Release {
+                button: BTN_LEFT, ..
+            } => {
                 if let Some(press) = self.press.take()
                     && press.collapse
                 {
@@ -1065,41 +1178,64 @@ impl App {
                 }
             }
             PointerEventKind::Leave { .. } => self.press = None,
-            PointerEventKind::Press { button, time, serial } => match button {
+            PointerEventKind::Press {
+                button,
+                time,
+                serial,
+            } => match button {
                 _ if self.rename.take().is_some() => self.dirty = true,
                 BTN_SIDE | BTN_BACK if self.usage.is_some() => self.close_usage(),
                 BTN_SIDE | BTN_BACK => self.navigate(Browser::go_back),
                 BTN_EXTRA | BTN_FORWARD => self.navigate(Browser::go_forward),
                 BTN_RIGHT => {
-                    let (x, y) = (event.position.0 as i32 * self.scale, event.position.1 as i32 * self.scale);
+                    let (x, y) = (
+                        event.position.0 as i32 * self.scale,
+                        event.position.1 as i32 * self.scale,
+                    );
                     let hit = self.hits.at(x, y).cloned();
                     let reopen = self.menu.take().is_some();
                     self.dirty |= reopen;
                     match hit {
-                        Some(view::Hit::Row(row) | view::Hit::Size(row)) => self.open_menu(x, y, Some(row)),
+                        Some(view::Hit::Row(row) | view::Hit::Size(row)) => {
+                            self.open_menu(x, y, Some(row))
+                        }
                         // The header and sidebar have no menu.
                         None if view::in_list(
                             event.position.0 as i32,
                             event.position.1 as i32,
                             self.width as i32,
                             self.height as i32,
-                        ) => {
+                        ) =>
+                        {
                             self.open_menu(x, y, None);
                         }
                         _ => {}
                     }
                 }
-                BTN_LEFT => self.click(event.position.0 as i32, event.position.1 as i32, time, serial),
+                BTN_LEFT => self.click(
+                    event.position.0 as i32,
+                    event.position.1 as i32,
+                    time,
+                    serial,
+                ),
                 _ => {}
             },
-            PointerEventKind::Axis { time, horizontal, vertical, source } => {
+            PointerEventKind::Axis {
+                time,
+                horizontal,
+                vertical,
+                source,
+            } => {
                 self.dirty |= self.menu.take().is_some();
                 use wl_pointer::AxisSource;
                 let touch = matches!(source, Some(AxisSource::Finger | AxisSource::Continuous));
                 // The stop frame carries no source on some compositors.
                 if touch || horizontal.stop || vertical.stop {
                     let stop = horizontal.stop || vertical.stop;
-                    match self.swipe.feed(time, horizontal.absolute, vertical.absolute, stop) {
+                    match self
+                        .swipe
+                        .feed(time, horizontal.absolute, vertical.absolute, stop)
+                    {
                         Some(Swipe::Back) if self.usage.is_some() => return self.close_usage(),
                         Some(Swipe::Back) => return self.navigate(Browser::go_back),
                         Some(Swipe::Forward) => return self.navigate(Browser::go_forward),
@@ -1132,12 +1268,17 @@ impl App {
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) {
-        let (w, h) = (self.width as i32 * self.scale, self.height as i32 * self.scale);
+        let (w, h) = (
+            self.width as i32 * self.scale,
+            self.height as i32 * self.scale,
+        );
         let need = (w * h * 4) as usize;
         if self.pool.is_none() {
             self.pool = SlotPool::new(need, &self.shm).ok();
         }
-        let Some(pool) = self.pool.as_mut() else { return };
+        let Some(pool) = self.pool.as_mut() else {
+            return;
+        };
         let Ok((buffer, bytes)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
             return;
         };
@@ -1167,25 +1308,43 @@ impl App {
         };
         let first = self.scroll as usize;
         let scale = self.scale;
-        self.hits =
-            view::draw(&mut canvas, &mut self.fonts, &self.browser, &over, &self.colors, first, scale);
+        self.hits = view::draw(
+            &mut canvas,
+            &mut self.fonts,
+            &self.browser,
+            &over,
+            &self.colors,
+            first,
+            scale,
+        );
 
         if let Some(target) = &self.drop_hover {
             let browser = &self.browser;
             let is_target = |hit: &view::Hit| match hit {
                 view::Hit::Folder(dir) => dir == target,
-                view::Hit::Row(row) => {
-                    browser.row(*row).is_some_and(|e| e.is_dir && browser.dir.join(&e.name) == *target)
-                }
+                view::Hit::Row(row) => browser
+                    .row(*row)
+                    .is_some_and(|e| e.is_dir && browser.dir.join(&e.name) == *target),
                 _ => false,
             };
             for (rect, _) in self.hits.areas().filter(|(_, hit)| is_target(hit)) {
-                canvas.stroke_rounded_rect(*rect, (6 * scale) as f32, (2 * scale) as f32, self.colors.folder);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    (6 * scale) as f32,
+                    (2 * scale) as f32,
+                    self.colors.folder,
+                );
             }
         }
 
         if let Some(menu) = &self.menu {
-            menu.draw(&mut canvas, &mut self.fonts, &self.colors, scale, &mut self.hits);
+            menu.draw(
+                &mut canvas,
+                &mut self.fonts,
+                &self.colors,
+                scale,
+                &mut self.hits,
+            );
         }
 
         let surface = self.window.wl_surface();
@@ -1213,10 +1372,19 @@ impl App {
 }
 
 /// Reports the finished size of each of `roots`, then caches all of it.
-fn send_and_save(sender: &Sender<Message>, store: &sizes::Store, roots: Vec<PathBuf>, found: sizes::Records) {
+fn send_and_save(
+    sender: &Sender<Message>,
+    store: &sizes::Store,
+    roots: Vec<PathBuf>,
+    found: sizes::Records,
+) {
     for root in &roots {
         if let Some(r) = found.get(root) {
-            let _ = sender.send(Message::Size(root.clone(), r.total, Some((r.counted, r.complete))));
+            let _ = sender.send(Message::Size(
+                root.clone(),
+                r.total,
+                Some((r.counted, r.complete)),
+            ));
         }
     }
     // Not being able to cache only costs a recount later.
@@ -1226,10 +1394,14 @@ fn send_and_save(sender: &Sender<Message>, store: &sizes::Store, roots: Vec<Path
 }
 
 fn on_mains() -> bool {
-    let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else { return true };
+    let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else {
+        return true;
+    };
     let mains: Vec<bool> = supplies
         .flatten()
-        .filter(|s| std::fs::read_to_string(s.path().join("type")).is_ok_and(|t| t.trim() == "Mains"))
+        .filter(|s| {
+            std::fs::read_to_string(s.path().join("type")).is_ok_and(|t| t.trim() == "Mains")
+        })
         .map(|s| std::fs::read_to_string(s.path().join("online")).is_ok_and(|o| o.trim() == "1"))
         .collect();
     // A desktop may list no supply at all.
@@ -1268,7 +1440,11 @@ extern "C" fn stop(_: libc::c_int) {
 /// `notes.txt`, or `3 items`.
 fn describe(paths: &[PathBuf]) -> String {
     match paths {
-        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        [one] => one
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         _ => format!("{} items", paths.len()),
     }
 }
@@ -1393,7 +1569,10 @@ impl SeatHandler for App {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
-            self.data_device = self.data_manager.as_ref().map(|m| m.get_data_device(qh, &seat));
+            self.data_device = self
+                .data_manager
+                .as_ref()
+                .map(|m| m.get_data_device(qh, &seat));
         }
     }
 
@@ -1550,7 +1729,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--recount") {
         return Ok(recount(&home)?);
     }
-    let start = std::env::args_os().nth(1).map_or_else(|| home.clone(), PathBuf::from);
+    let start = std::env::args_os()
+        .nth(1)
+        .map_or_else(|| home.clone(), PathBuf::from);
     let mut start = std::fs::canonicalize(&start).unwrap_or(start);
     // Given a file, show it in its folder.
     let mut select = None;
@@ -1570,11 +1751,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shm = Shm::bind(&globals, &qh)?;
 
     let (sender, messages) = channel::channel();
-    event_loop.handle().insert_source(messages, |event, _, app: &mut App| {
-        if let channel::Event::Msg(message) = event {
-            app.message(message);
-        }
-    })?;
+    event_loop
+        .handle()
+        .insert_source(messages, |event, _, app: &mut App| {
+            if let channel::Event::Msg(message) = event {
+                app.message(message);
+            }
+        })?;
 
     let mut browser = Browser::new(start);
     if select.is_some() {
@@ -1651,10 +1834,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(watcher) = watch::Watcher::new() {
         let source = Generic::new(watcher.clone(), Interest::READ, Mode::Level);
         app.watcher = Some(watcher);
-        event_loop.handle().insert_source(source, |_, _, app: &mut App| {
-            app.folder_changed();
-            Ok(PostAction::Continue)
-        })?;
+        event_loop
+            .handle()
+            .insert_source(source, |_, _, app: &mut App| {
+                app.folder_changed();
+                Ok(PostAction::Continue)
+            })?;
     }
 
     while !app.exit {

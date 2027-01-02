@@ -37,7 +37,9 @@ pub fn date(time: SystemTime, now: SystemTime) -> String {
 }
 
 fn local(time: SystemTime) -> String {
-    let Ok(since) = time.duration_since(SystemTime::UNIX_EPOCH) else { return String::new() };
+    let Ok(since) = time.duration_since(SystemTime::UNIX_EPOCH) else {
+        return String::new();
+    };
     let seconds = since.as_secs() as libc::time_t;
     // SAFETY: `tm` is plain data that localtime_r fills in.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };

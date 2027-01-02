@@ -9,11 +9,11 @@ use ferron_ui::font::Fonts;
 use ferron_ui::gfx::{Canvas, Color, Rect};
 
 use crate::format;
+use crate::model::SortKey;
 use crate::model::{Browser, Entry, TextField};
 use crate::places::Sections;
 use crate::theme::Palette;
 use crate::usage::Session;
-use crate::model::SortKey;
 
 // Logical pixels.
 pub const ROW: i32 = 30;
@@ -123,12 +123,18 @@ fn arrow(cv: &mut Canvas<'_>, cx: i32, cy: i32, way: Arrow, scale: i32, color: C
             Arrow::Right => (-bend, i),
             Arrow::Up => (i, bend),
         };
-        cv.fill_rect(Rect::new(cx + x * scale, cy + y * scale, 2 * scale, scale), color);
+        cv.fill_rect(
+            Rect::new(cx + x * scale, cy + y * scale, 2 * scale, scale),
+            color,
+        );
     }
 }
 
 fn accent(name: &str, fallback: Color) -> Color {
-    let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    let ext = name
+        .rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase();
     match ext.as_str() {
         "rs" | "c" | "cpp" | "h" | "py" | "js" | "ts" | "sh" | "toml" | "json" | "kdl" | "lua" => {
             Color::rgb(60, 180, 190)
@@ -182,7 +188,12 @@ fn usage_tree(
 
     let top = s(HEADER + COLUMNS);
     let rows = session.rows();
-    for (line, (index, row)) in rows.iter().enumerate().skip(session.scroll as usize).enumerate() {
+    for (line, (index, row)) in rows
+        .iter()
+        .enumerate()
+        .skip(session.scroll as usize)
+        .enumerate()
+    {
         let y = top + s(ROW * line as i32);
         if y + s(ROW) > h - s(FOOTER) {
             break;
@@ -199,10 +210,23 @@ fn usage_tree(
             let mark = if node.open { "−" } else { "+" };
             fonts.draw(cv, x, baseline, px, colors.dim, mark);
             cv.fill_rect(Rect::new(x + s(16), y + s(9), s(6), s(3)), colors.folder);
-            cv.fill_rounded_rect(Rect::new(x + s(16), y + s(11), s(15), s(10)), s(2) as f32, colors.folder);
+            cv.fill_rounded_rect(
+                Rect::new(x + s(16), y + s(11), s(15), s(10)),
+                s(2) as f32,
+                colors.folder,
+            );
         }
-        let name = fit(fonts, px, &node.name.to_string_lossy(), (bar_x - x - s(48)).max(0));
-        let color = if node.summed > 0 { colors.dim } else { colors.text };
+        let name = fit(
+            fonts,
+            px,
+            &node.name.to_string_lossy(),
+            (bar_x - x - s(48)).max(0),
+        );
+        let color = if node.summed > 0 {
+            colors.dim
+        } else {
+            colors.text
+        };
         fonts.draw(cv, x + s(38), baseline, px, color, &name);
 
         let share = node.size as f64 / row.parent.max(1) as f64;
@@ -214,7 +238,14 @@ fn usage_tree(
         }
         let percent = format!("{:.0}%", share * 100.0);
         fonts.draw(cv, share_x, baseline, small, colors.dim, &percent);
-        fonts.draw(cv, size_x, baseline, small, colors.text, &format::size(node.size));
+        fonts.draw(
+            cv,
+            size_x,
+            baseline,
+            small,
+            colors.text,
+            &format::size(node.size),
+        );
     }
 
     let (files, bytes) = session.counted;
@@ -224,13 +255,19 @@ fn usage_tree(
     }
     cv.fill_rect(Rect::new(0, h - s(FOOTER), w, s(FOOTER)), colors.bar);
     let (color, status) = match over.notice {
-        Some((text, error)) => (if error { colors.error } else { colors.text }, text.to_owned()),
+        Some((text, error)) => (
+            if error { colors.error } else { colors.text },
+            text.to_owned(),
+        ),
         None => {
             let skipped = match session.unreadable {
                 0 => String::new(),
                 n => format!("  ·  {n} unreadable, not counted"),
             };
-            (colors.dim, format!("Arrows: open and close  ·  Enter: show in folder  ·  Esc: close{skipped}"))
+            (
+                colors.dim,
+                format!("Arrows: open and close  ·  Enter: show in folder  ·  Esc: close{skipped}"),
+            )
         }
     };
     let status = fit(fonts, small, &status, w - s(2 * PAD));
@@ -275,9 +312,13 @@ pub fn draw(
     cv.fill_rect(Rect::new(side, s(HEADER), w - side, body), colors.panel);
 
     // Back, forward, up.
-    for (i, (way, hit)) in [(Arrow::Left, Hit::Back), (Arrow::Right, Hit::Forward), (Arrow::Up, Hit::Up)]
-        .into_iter()
-        .enumerate()
+    for (i, (way, hit)) in [
+        (Arrow::Left, Hit::Back),
+        (Arrow::Right, Hit::Forward),
+        (Arrow::Up, Hit::Up),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let rect = Rect::new(s(8 + 32 * i as i32), s(8), s(30), s(30));
         let enabled = match hit {
@@ -285,7 +326,11 @@ pub fn draw(
             Hit::Forward => b.can_go_forward(),
             _ => b.dir.parent().is_some(),
         };
-        let color = if enabled { colors.text } else { colors.dim.alpha(90) };
+        let color = if enabled {
+            colors.text
+        } else {
+            colors.dim.alpha(90)
+        };
         arrow(cv, rect.x + s(14), rect.y + s(15), way, scale, color);
         hits.0.push((rect, hit));
     }
@@ -308,7 +353,9 @@ pub fn draw(
             crumbs.push(("Home".into(), dir));
             break;
         }
-        let label = dir.file_name().map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned());
+        let label = dir
+            .file_name()
+            .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned());
         crumbs.push((label, dir));
     }
     // Nearest first: keep as many as fit.
@@ -330,7 +377,10 @@ pub fn draw(
     for (i, (label, dir, width)) in shown.iter().enumerate().rev() {
         let color = if i == 0 { colors.text } else { colors.dim };
         fonts.draw(cv, x, s(28), px, color, label);
-        hits.0.push((Rect::new(x - s(6), s(8), width + s(12), s(30)), Hit::Folder(dir.to_path_buf())));
+        hits.0.push((
+            Rect::new(x - s(6), s(8), width + s(12), s(30)),
+            Hit::Folder(dir.to_path_buf()),
+        ));
         x += width;
         if i != 0 {
             fonts.draw(cv, x + s(7), s(28), px, colors.dim, "›");
@@ -386,7 +436,12 @@ pub fn draw(
     let head = s(HEADER + 18);
     let columns = [
         (Some(side + s(PAD)), name_end, "Name", SortKey::Name),
-        (date_x, kind_x.unwrap_or(size_x) - s(12), "Date modified", SortKey::Modified),
+        (
+            date_x,
+            kind_x.unwrap_or(size_x) - s(12),
+            "Date modified",
+            SortKey::Modified,
+        ),
         (kind_x, size_x - s(12), "Type", SortKey::Type),
         (Some(size_x), w - s(8), "Size", SortKey::Size),
     ];
@@ -400,10 +455,16 @@ pub fn draw(
             let left = x + fonts.measure(small, title).0 + s(6);
             for i in 0..4 {
                 let half = if b.sort.descending { 3 - i } else { i };
-                cv.fill_rect(Rect::new(left + s(3 - half), head - s(7 - i), s(2 * half + 1), s(1)), color);
+                cv.fill_rect(
+                    Rect::new(left + s(3 - half), head - s(7 - i), s(2 * half + 1), s(1)),
+                    color,
+                );
             }
         }
-        hits.0.push((Rect::new(x - s(6), s(HEADER), end - x + s(6), s(COLUMNS)), Hit::Sort(key)));
+        hits.0.push((
+            Rect::new(x - s(6), s(HEADER), end - x + s(6), s(COLUMNS)),
+            Hit::Sort(key),
+        ));
     }
 
     let now = SystemTime::now();
@@ -426,7 +487,10 @@ pub fn draw(
         let baseline = y + s(20);
         match over.rename.filter(|_| index == b.selected) {
             Some(field) => {
-                cv.fill_rect(Rect::new(x - s(4), y + s(3), w - x - s(8), s(ROW - 6)), colors.field);
+                cv.fill_rect(
+                    Rect::new(x - s(4), y + s(3), w - x - s(8), s(ROW - 6)),
+                    colors.field,
+                );
                 if field.whole {
                     let width = fonts.measure(px, &field.text).0;
                     cv.fill_rect(Rect::new(x, y + s(6), width, s(18)), colors.selected);
@@ -442,10 +506,22 @@ pub fn draw(
             }
         }
         if let (Some(x), Some(modified)) = (date_x, entry.modified) {
-            fonts.draw(cv, x, baseline, small, colors.dim, &format::date(modified, now));
+            fonts.draw(
+                cv,
+                x,
+                baseline,
+                small,
+                colors.dim,
+                &format::date(modified, now),
+            );
         }
         if let Some(x) = kind_x {
-            let kind = fit(fonts, small, &format::kind(&entry.label, entry.is_dir), s(KIND - 8));
+            let kind = fit(
+                fonts,
+                small,
+                &format::kind(&entry.label, entry.is_dir),
+                s(KIND - 8),
+            );
             fonts.draw(cv, x, baseline, small, colors.dim, &kind);
         }
         let size = if !entry.is_dir {
@@ -482,7 +558,10 @@ pub fn draw(
     cv.fill_rect(Rect::new(0, h - s(FOOTER), w, s(FOOTER)), colors.bar);
     let count = b.len();
     let (color, status) = if let Some((text, error)) = over.notice {
-        (if error { colors.error } else { colors.text }, text.to_owned())
+        (
+            if error { colors.error } else { colors.text },
+            text.to_owned(),
+        )
     } else if let Some(e) = &b.error {
         (colors.error, e.clone())
     } else if b.loading() {
@@ -494,7 +573,9 @@ pub fn draw(
             (false, 1) => "match",
             (false, _) => "matches",
         };
-        let chosen = b.marked().map_or_else(String::new, |n| format!("  ·  {n} selected"));
+        let chosen = b
+            .marked()
+            .map_or_else(String::new, |n| format!("  ·  {n} selected"));
         (colors.dim, format!("{count} {noun}{chosen}"))
     };
     let status = fit(fonts, small, &status, w - s(2 * PAD));

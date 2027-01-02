@@ -69,7 +69,9 @@ impl Palette {
 fn opacity_in(settings: &str) -> Option<f64> {
     let value: toml::Table = settings.parse().ok()?;
     let opacity = value.get("files")?.get("background_opacity")?;
-    opacity.as_float().or_else(|| opacity.as_integer().map(|i| i as f64))
+    opacity
+        .as_float()
+        .or_else(|| opacity.as_integer().map(|i| i as f64))
 }
 
 #[cfg(test)]

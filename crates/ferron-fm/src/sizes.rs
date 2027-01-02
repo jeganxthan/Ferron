@@ -36,7 +36,9 @@ pub struct Record {
 pub type Records = HashMap<PathBuf, Record>;
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs())
 }
 
 pub struct Walked {
@@ -54,7 +56,9 @@ pub fn walk(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Walked {
-    let device = fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or_default();
+    let device = fs::symlink_metadata(root)
+        .map(|m| m.dev())
+        .unwrap_or_default();
     let now = now();
     // Every folder comes after the one containing it.
     let mut found: Vec<(PathBuf, usize, Record)> = Vec::new();
@@ -64,7 +68,9 @@ pub fn walk(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
         // Another drive, or no longer a folder.
         if !meta.is_dir() || meta.dev() != device {
             continue;
@@ -75,7 +81,17 @@ pub fn walk(
             .filter(|r| r.complete && r.modified == modified && r.listed >= since);
         let mut record = match unchanged {
             Some(known) => known.clone(),
-            None => list(&path, device, cancel, Record { modified, listed: now, complete: true, ..Record::default() }),
+            None => list(
+                &path,
+                device,
+                cancel,
+                Record {
+                    modified,
+                    listed: now,
+                    complete: true,
+                    ..Record::default()
+                },
+            ),
         };
         // A listing cut short must not be remembered.
         if cancel.load(Ordering::Relaxed) {
@@ -105,7 +121,10 @@ pub fn walk(
         into.counted = into.counted.min(counted);
         into.complete &= complete;
     }
-    Walked { records: found.into_iter().map(|(p, _, r)| (p, r)).collect(), finished }
+    Walked {
+        records: found.into_iter().map(|(p, _, r)| (p, r)).collect(),
+        finished,
+    }
 }
 
 fn list(path: &Path, device: u64, cancel: &AtomicBool, mut record: Record) -> Record {
@@ -200,7 +219,8 @@ pub struct Store(PathBuf);
 
 impl Store {
     pub fn new(home: &Path) -> Self {
-        let cache = std::env::var_os("XDG_CACHE_HOME").map_or_else(|| home.join(".cache"), PathBuf::from);
+        let cache =
+            std::env::var_os("XDG_CACHE_HOME").map_or_else(|| home.join(".cache"), PathBuf::from);
         Self(cache.join("ferron-fm/sizes"))
     }
 
@@ -250,7 +270,10 @@ impl Store {
     /// it keeps what was listed, and the next run carries on from there.
     pub fn recount(&self, cancel: &AtomicBool) -> io::Result<()> {
         let done = self.0.with_extension("recounted");
-        let age = fs::metadata(&done).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        let age = fs::metadata(&done)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
         if age.is_some_and(|a| a < RECOUNT_EVERY) {
             return Ok(());
         }
@@ -315,7 +338,10 @@ mod tests {
         };
 
         let first = count(&Records::new(), false);
-        assert_eq!((total(&first, &tree), total(&first, &tree.join("a/b"))), (7, 4));
+        assert_eq!(
+            (total(&first, &tree), total(&first, &tree.join("a/b"))),
+            (7, 4)
+        );
 
         // A new file changes its folder's date, deep down.
         std::thread::sleep(Duration::from_millis(20));
@@ -329,7 +355,9 @@ mod tests {
         assert_eq!(total(&count(&second, true), &tree), 12);
 
         let store = Store(root.join("cache/sizes"));
-        store.save(std::slice::from_ref(&tree), second.clone()).unwrap();
+        store
+            .save(std::slice::from_ref(&tree), second.clone())
+            .unwrap();
         assert_eq!(store.load(|_| true), second);
         assert_eq!(store.load(|p| p.parent() == Some(&tree)).len(), 1);
         Store(root.join("nothing/sizes")).recount(&go).unwrap();
@@ -338,7 +366,9 @@ mod tests {
 
         // Stopped part of the way: the listings are kept, the old sizes stand.
         let stop = AtomicBool::new(false);
-        let part = walk(&tree, &Records::new(), 0, &stop, &mut |_| stop.store(true, Ordering::Relaxed));
+        let part = walk(&tree, &Records::new(), 0, &stop, &mut |_| {
+            stop.store(true, Ordering::Relaxed)
+        });
         assert!(!part.finished);
         assert_eq!(part.records.len(), 1);
         store.keep(part.records.clone()).unwrap();

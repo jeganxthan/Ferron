@@ -47,7 +47,10 @@ fn natural(a: &str, b: &str) -> Ordering {
         if c.is_ascii_digit() && d.is_ascii_digit() {
             let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
             let (i, j) = (digits(x), digits(y));
-            let (m, n) = (x[..i].trim_start_matches('0'), y[..j].trim_start_matches('0'));
+            let (m, n) = (
+                x[..i].trim_start_matches('0'),
+                y[..j].trim_start_matches('0'),
+            );
             let order = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
             if order != Ordering::Equal {
                 return order;
@@ -76,16 +79,23 @@ fn compare(a: &Entry, b: &Entry, sort: Sort, folders: &HashMap<OsString, u64>) -
         SortKey::Type => extension(a).cmp(extension(b)),
         // A folder's own size says nothing about what is in it. Folders not
         // yet counted go after the counted ones, whichever way round.
-        SortKey::Size if a.is_dir && b.is_dir => match (folders.get(&a.name), folders.get(&b.name)) {
+        SortKey::Size if a.is_dir && b.is_dir => match (folders.get(&a.name), folders.get(&b.name))
+        {
             (Some(x), Some(y)) => x.cmp(y),
             (x, y) => {
-                return y.is_some().cmp(&x.is_some()).then_with(|| natural(&a.key, &b.key));
+                return y
+                    .is_some()
+                    .cmp(&x.is_some())
+                    .then_with(|| natural(&a.key, &b.key));
             }
         },
         SortKey::Size => a.size.cmp(&b.size),
     };
     let by = if sort.descending { by.reverse() } else { by };
-    b.is_dir.cmp(&a.is_dir).then(by).then_with(|| natural(&a.key, &b.key))
+    b.is_dir
+        .cmp(&a.is_dir)
+        .then(by)
+        .then_with(|| natural(&a.key, &b.key))
 }
 
 enum Step {
@@ -120,7 +130,14 @@ pub fn read_entries(dir: &Path) -> io::Result<Vec<Entry>> {
         let name = item.file_name();
         let label = name.to_string_lossy().into_owned();
         let key = label.to_lowercase();
-        entries.push(Entry { name, label, key, is_dir, size, modified });
+        entries.push(Entry {
+            name,
+            label,
+            key,
+            is_dir,
+            size,
+            modified,
+        });
     }
     Ok(entries)
 }
@@ -172,7 +189,10 @@ impl Browser {
             selected: 0,
             show_hidden: false,
             folder_sizes: HashMap::new(),
-            sort: Sort { key: SortKey::Name, descending: false },
+            sort: Sort {
+                key: SortKey::Name,
+                descending: false,
+            },
             error: None,
             entries: Vec::new(),
             visible: Vec::new(),
@@ -214,7 +234,9 @@ impl Browser {
     }
 
     pub fn loading(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| !matches!(p.step, Step::Reload | Step::Refresh))
+        self.pending
+            .as_ref()
+            .is_some_and(|p| !matches!(p.step, Step::Reload | Step::Refresh))
     }
 
     /// The folder to read next, once.
@@ -233,12 +255,24 @@ impl Browser {
             self.query.clear();
         }
         self.error = None;
-        self.request = Some(Request { id: self.last_id, dir: dir.clone() });
-        self.pending = Some(Pending { id: self.last_id, dir, step, select });
+        self.request = Some(Request {
+            id: self.last_id,
+            dir: dir.clone(),
+        });
+        self.pending = Some(Pending {
+            id: self.last_id,
+            dir,
+            step,
+            select,
+        });
     }
 
     fn select_name(&mut self, name: &OsString) {
-        if let Some(i) = self.visible.iter().position(|&i| &self.entries[i].name == name) {
+        if let Some(i) = self
+            .visible
+            .iter()
+            .position(|&i| &self.entries[i].name == name)
+        {
             self.selected = i;
         }
     }
@@ -247,7 +281,9 @@ impl Browser {
     /// Replies that a later request has replaced are ignored, and on failure
     /// the current folder and history stay as they are.
     pub fn loaded(&mut self, id: u64, result: io::Result<Vec<Entry>>) -> bool {
-        let Some(pending) = self.pending.take_if(|p| p.id == id) else { return false };
+        let Some(pending) = self.pending.take_if(|p| p.id == id) else {
+            return false;
+        };
         let entries = match result {
             Ok(entries) => entries,
             Err(e) => {
@@ -255,7 +291,10 @@ impl Browser {
                 return false;
             }
         };
-        let from = Place { dir: self.dir.clone(), selected: self.selected_name() };
+        let from = Place {
+            dir: self.dir.clone(),
+            selected: self.selected_name(),
+        };
         let keep = self.selected;
         let refresh = matches!(pending.step, Step::Refresh);
         // What is chosen now, not what was when the read was asked for.
@@ -295,7 +334,11 @@ impl Browser {
                 self.select_name(&name);
             }
             if let Some(marked) = &mut marked {
-                let there: HashSet<&OsString> = self.visible.iter().map(|&i| &self.entries[i].name).collect();
+                let there: HashSet<&OsString> = self
+                    .visible
+                    .iter()
+                    .map(|&i| &self.entries[i].name)
+                    .collect();
                 marked.retain(|n| there.contains(n));
             }
             self.marked = marked;
@@ -314,19 +357,25 @@ impl Browser {
     }
 
     pub fn go_back(&mut self) {
-        let Some(place) = self.back.last() else { return };
+        let Some(place) = self.back.last() else {
+            return;
+        };
         let (dir, selected) = (place.dir.clone(), place.selected.clone());
         self.ask(dir, Step::Back, selected);
     }
 
     pub fn go_forward(&mut self) {
-        let Some(place) = self.forward.last() else { return };
+        let Some(place) = self.forward.last() else {
+            return;
+        };
         let (dir, selected) = (place.dir.clone(), place.selected.clone());
         self.ask(dir, Step::Forward, selected);
     }
 
     pub fn go_parent(&mut self) {
-        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else { return };
+        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else {
+            return;
+        };
         let child = self.dir.file_name().map(ToOwned::to_owned);
         self.ask(parent, Step::Open, child);
     }
@@ -352,7 +401,9 @@ impl Browser {
     }
 
     pub fn is_refresh(&self, id: u64) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.id == id && matches!(p.step, Step::Refresh))
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.id == id && matches!(p.step, Step::Refresh))
     }
 
     /// Sorts by `key`, or turns the order round if already sorted by it. The
@@ -452,15 +503,26 @@ impl Browser {
             self.anchor = self.selected;
         }
         self.selected = row.min(self.visible.len() - 1);
-        let (from, to) = (self.anchor.min(self.selected), self.anchor.max(self.selected));
-        self.marked = Some((from..=to).filter_map(|i| self.row(i).map(|e| e.name.clone())).collect());
+        let (from, to) = (
+            self.anchor.min(self.selected),
+            self.anchor.max(self.selected),
+        );
+        self.marked = Some(
+            (from..=to)
+                .filter_map(|i| self.row(i).map(|e| e.name.clone()))
+                .collect(),
+        );
     }
 
     /// Ctrl+click: adds or removes one row.
     pub fn toggle_mark(&mut self, row: usize) {
-        let Some(name) = self.row(row).map(|e| e.name.clone()) else { return };
+        let Some(name) = self.row(row).map(|e| e.name.clone()) else {
+            return;
+        };
         let current = self.selected_name();
-        let marked = self.marked.get_or_insert_with(|| current.into_iter().collect());
+        let marked = self
+            .marked
+            .get_or_insert_with(|| current.into_iter().collect());
         if !marked.remove(&name) {
             marked.insert(name);
         }
@@ -469,7 +531,12 @@ impl Browser {
     }
 
     pub fn select_all(&mut self) {
-        self.marked = Some(self.visible.iter().map(|&i| self.entries[i].name.clone()).collect());
+        self.marked = Some(
+            self.visible
+                .iter()
+                .map(|&i| self.entries[i].name.clone())
+                .collect(),
+        );
         self.anchor = 0;
     }
 
@@ -489,7 +556,14 @@ impl Browser {
             .filter(|(_, e)| hidden || !e.key.starts_with('.'))
             .filter_map(|(i, e)| rank(&e.key, &query).map(|r| (r, i)))
             .collect();
-        found.sort_by(|a, b| compare(&self.entries[a.1], &self.entries[b.1], self.sort, &self.folder_sizes));
+        found.sort_by(|a, b| {
+            compare(
+                &self.entries[a.1],
+                &self.entries[b.1],
+                self.sort,
+                &self.folder_sizes,
+            )
+        });
         // Stable, so the chosen order holds within a rank.
         found.sort_by_key(|&(r, _)| r);
         self.visible = found.into_iter().map(|(_, i)| i).collect();
@@ -510,15 +584,25 @@ pub struct TextField {
 impl TextField {
     pub fn for_name(name: &str, is_dir: bool) -> Self {
         let dot = name.rfind('.').filter(|&i| i > 0 && !is_dir);
-        Self { text: name.to_owned(), caret: dot.unwrap_or(name.len()), whole: false }
+        Self {
+            text: name.to_owned(),
+            caret: dot.unwrap_or(name.len()),
+            whole: false,
+        }
     }
 
     fn before(&self) -> usize {
-        self.text[..self.caret].chars().next_back().map_or(0, char::len_utf8)
+        self.text[..self.caret]
+            .chars()
+            .next_back()
+            .map_or(0, char::len_utf8)
     }
 
     fn after(&self) -> usize {
-        self.text[self.caret..].chars().next().map_or(0, char::len_utf8)
+        self.text[self.caret..]
+            .chars()
+            .next()
+            .map_or(0, char::len_utf8)
     }
 
     fn erase_if_whole(&mut self) -> bool {
@@ -604,7 +688,11 @@ impl SwipeTracker {
         let mut swipe = None;
         if !self.fired && self.x.abs() >= SWIPE_DISTANCE && self.x.abs() > 2.0 * self.y.abs() {
             self.fired = true;
-            swipe = Some(if self.x < 0.0 { Swipe::Back } else { Swipe::Forward });
+            swipe = Some(if self.x < 0.0 {
+                Swipe::Back
+            } else {
+                Swipe::Forward
+            });
         }
         if stop {
             self.reset();
@@ -657,7 +745,9 @@ mod tests {
     }
 
     fn names(b: &Browser) -> Vec<&str> {
-        (0..b.len()).map(|i| b.row(i).unwrap().label.as_str()).collect()
+        (0..b.len())
+            .map(|i| b.row(i).unwrap().label.as_str())
+            .collect()
     }
 
     #[test]
@@ -722,14 +812,21 @@ mod tests {
         b.push_query("ma");
         assert!(!b.loaded(old.id, read_entries(&old.dir)));
         settle(&mut b);
-        assert_eq!((b.dir.clone(), names(&b)), (tree.0.join("src"), vec!["main.rs"]));
+        assert_eq!(
+            (b.dir.clone(), names(&b)),
+            (tree.0.join("src"), vec!["main.rs"])
+        );
     }
 
     #[test]
     fn shift_ctrl_and_filtering_change_what_is_selected() {
         let tree = Tree::new("marks");
         let mut b = open(&tree.0);
-        let chosen = |b: &Browser| (0..b.len()).filter(|&i| b.is_selected(i)).collect::<Vec<_>>();
+        let chosen = |b: &Browser| {
+            (0..b.len())
+                .filter(|&i| b.is_selected(i))
+                .collect::<Vec<_>>()
+        };
         b.extend_to(2);
         assert_eq!(chosen(&b), [0, 1, 2]);
         b.extend_to(1);
@@ -761,7 +858,11 @@ mod tests {
         let mut b = open(&tree.0);
         b.toggle_mark(1);
         let chosen = b.selection();
-        let names = |b: &Browser| (0..b.len()).map(|i| b.row(i).unwrap().label.clone()).collect::<Vec<_>>();
+        let names = |b: &Browser| {
+            (0..b.len())
+                .map(|i| b.row(i).unwrap().label.clone())
+                .collect::<Vec<_>>()
+        };
         let before = names(&b);
         b.sort_by(SortKey::Name);
         let mut after = b.selection();
@@ -788,7 +889,9 @@ mod tests {
         }
         let mut b = open(&tree.0);
         let folders = |b: &Browser| {
-            (0..b.len()).filter_map(|i| b.row(i).filter(|e| e.is_dir).map(|e| e.label.clone())).collect::<Vec<_>>()
+            (0..b.len())
+                .filter_map(|i| b.row(i).filter(|e| e.is_dir).map(|e| e.label.clone()))
+                .collect::<Vec<_>>()
         };
         b.sort_by(SortKey::Size);
         let moved = b.set_folder_sizes([("yon".into(), 5), ("zeta".into(), 9)]);

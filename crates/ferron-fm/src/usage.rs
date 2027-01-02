@@ -35,7 +35,14 @@ struct Walk {
 }
 
 fn leaf(name: OsString, size: u64) -> Node {
-    Node { name, size, is_dir: false, open: false, summed: 0, children: Vec::new() }
+    Node {
+        name,
+        size,
+        is_dir: false,
+        open: false,
+        summed: 0,
+        children: Vec::new(),
+    }
 }
 
 fn folder(
@@ -66,7 +73,8 @@ fn folder(
                     // Another drive is not this drive's space.
                     if meta.dev() == walk.device {
                         walk.depth += 1;
-                        let child = folder(&item.path(), item.file_name(), size, walk, cancel, progress);
+                        let child =
+                            folder(&item.path(), item.file_name(), size, walk, cancel, progress);
                         walk.depth -= 1;
                         total += child.size;
                         if listed(child.size) {
@@ -98,14 +106,28 @@ fn folder(
     }
     children.sort_by_key(|c| std::cmp::Reverse(c.size));
     children.shrink_to_fit();
-    Node { name, size: total, is_dir: true, open: false, summed: 0, children }
+    Node {
+        name,
+        size: total,
+        is_dir: true,
+        open: false,
+        summed: 0,
+        children,
+    }
 }
 
 /// Walks `dir` on the calling thread. `None` if it was cancelled. The number
 /// counts what could not be read.
-pub fn scan(dir: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Option<(Node, u64)> {
+pub fn scan(
+    dir: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Option<(Node, u64)> {
     let meta = fs::metadata(dir).ok()?;
-    let mut walk = Walk { device: meta.dev(), ..Walk::default() };
+    let mut walk = Walk {
+        device: meta.dev(),
+        ..Walk::default()
+    };
     let name = dir.file_name().unwrap_or(dir.as_os_str()).to_owned();
     let mut root = folder(dir, name, meta.blocks() * 512, &mut walk, cancel, progress);
     root.open = true;
@@ -140,7 +162,11 @@ impl Drop for Session {
 }
 
 fn flatten<'a>(node: &'a Node, depth: usize, parent: u64, out: &mut Vec<Row<'a>>) {
-    out.push(Row { depth, node, parent });
+    out.push(Row {
+        depth,
+        node,
+        parent,
+    });
     if node.open {
         for child in &node.children {
             flatten(child, depth + 1, node.size, out);
@@ -203,7 +229,9 @@ impl Session {
 
     /// Right arrow: open a closed folder, otherwise step into it.
     pub fn expand(&mut self) {
-        let Some((node, _)) = self.at(self.selected) else { return };
+        let Some((node, _)) = self.at(self.selected) else {
+            return;
+        };
         if node.is_dir && !node.open {
             node.open = true;
         } else if node.is_dir && !node.children.is_empty() {
@@ -220,7 +248,9 @@ impl Session {
             return;
         }
         let rows = self.rows();
-        let Some(depth) = rows.get(self.selected).map(|r| r.depth) else { return };
+        let Some(depth) = rows.get(self.selected).map(|r| r.depth) else {
+            return;
+        };
         let parent = rows[..self.selected].iter().rposition(|r| r.depth < depth);
         self.selected = parent.unwrap_or(self.selected);
     }
@@ -278,6 +308,8 @@ mod tests {
     }
 
     fn big_file(session: &Session) -> OsString {
-        session.root.as_ref().unwrap().children[0].children[0].name.clone()
+        session.root.as_ref().unwrap().children[0].children[0]
+            .name
+            .clone()
     }
 }

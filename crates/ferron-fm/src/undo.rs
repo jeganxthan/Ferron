@@ -27,13 +27,23 @@ pub enum Step {
 /// Takes `step` back. Carries on past an item that fails, and reports the first.
 pub fn run(step: Step, cancel: &AtomicBool) -> io::Result<()> {
     match step {
-        Step::Moved(items) => first_error(items.into_iter().rev().map(|(was, now)| {
-            ops::move_to(&now, &was, cancel).map_err(|e| named(&was, &e))
-        })),
+        Step::Moved(items) => first_error(
+            items
+                .into_iter()
+                .rev()
+                .map(|(was, now)| ops::move_to(&now, &was, cancel).map_err(|e| named(&was, &e))),
+        ),
         // A folder just made and still empty need not go to the Trash.
         Step::Added(paths) => {
-            let left: Vec<PathBuf> = paths.into_iter().filter(|p| fs::remove_dir(p).is_err()).collect();
-            if left.is_empty() { Ok(()) } else { ops::trash(&left) }
+            let left: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| fs::remove_dir(p).is_err())
+                .collect();
+            if left.is_empty() {
+                Ok(())
+            } else {
+                ops::trash(&left)
+            }
         }
         Step::Restored(paths) => ops::trash(&paths),
         Step::Trashed(paths) => first_error(paths.iter().map(|p| restore_original(p))),
@@ -62,7 +72,9 @@ fn gio(args: &[&OsStr]) -> io::Result<Vec<u8>> {
     if output.status.success() {
         return Ok(output.stdout);
     }
-    Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    Err(io::Error::other(
+        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    ))
 }
 
 /// The newest trashed item that came from `original` goes back there.
@@ -70,13 +82,26 @@ fn restore_original(original: &Path) -> io::Result<()> {
     let list = gio(&["trash".as_ref(), "--list".as_ref()])?;
     let uris = list.split(|&b| b == b'\n').filter_map(|line| {
         let tab = line.iter().position(|&b| b == b'\t')?;
-        (line[tab + 1..] == *original.as_os_str().as_bytes()).then(|| OsStr::from_bytes(&line[..tab]))
+        (line[tab + 1..] == *original.as_os_str().as_bytes())
+            .then(|| OsStr::from_bytes(&line[..tab]))
     });
     // Dates are written so that they sort as text.
     let newest = uris.max_by_key(|uri| {
-        gio(&["info".as_ref(), "-a".as_ref(), "trash::deletion-date".as_ref(), uri])
-            .map(|out| String::from_utf8_lossy(&out).lines().last().unwrap_or_default().trim().to_owned())
-            .unwrap_or_default()
+        gio(&[
+            "info".as_ref(),
+            "-a".as_ref(),
+            "trash::deletion-date".as_ref(),
+            uri,
+        ])
+        .map(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        })
+        .unwrap_or_default()
     });
     let uri = newest.ok_or_else(|| named(original, &io::Error::other("no longer in the Trash")))?;
     gio(&["trash".as_ref(), "--restore".as_ref(), uri]).map_err(|e| named(original, &e))?;
@@ -85,7 +110,8 @@ fn restore_original(original: &Path) -> io::Result<()> {
 
 /// Where the items of the home Trash are listed.
 pub fn trash_folder(home: &Path) -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
+    let data =
+        std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
     data.join("Trash/files")
 }
 
@@ -94,15 +120,23 @@ pub fn trash_folder(home: &Path) -> PathBuf {
 pub fn restore(items: &[PathBuf]) -> (Vec<PathBuf>, io::Result<()>) {
     let mut restored = Vec::new();
     let result = first_error(items.iter().map(|item| {
-        let name = item.file_name().ok_or_else(|| io::Error::other("Nothing to restore"))?;
+        let name = item
+            .file_name()
+            .ok_or_else(|| io::Error::other("Nothing to restore"))?;
         let mut info = name.to_owned();
         info.push(".trashinfo");
-        let info = item.parent().and_then(Path::parent).map(|t| t.join("info").join(info));
-        let original = info.and_then(|i| fs::read(i).ok()).and_then(|text| original_path(&text));
+        let info = item
+            .parent()
+            .and_then(Path::parent)
+            .map(|t| t.join("info").join(info));
+        let original = info
+            .and_then(|i| fs::read(i).ok())
+            .and_then(|text| original_path(&text));
         // `gio` takes the name as it would appear in a URI.
         let uri = clipboard::list(&[PathBuf::from("/").join(name)]);
         let uri = uri.trim_end().replacen("file://", "trash://", 1);
-        gio(&["trash".as_ref(), "--restore".as_ref(), uri.as_ref()]).map_err(|e| named(item, &e))?;
+        gio(&["trash".as_ref(), "--restore".as_ref(), uri.as_ref()])
+            .map_err(|e| named(item, &e))?;
         restored.extend(original);
         Ok(())
     }));
@@ -110,9 +144,12 @@ pub fn restore(items: &[PathBuf]) -> (Vec<PathBuf>, io::Result<()>) {
 }
 
 fn original_path(info: &[u8]) -> Option<PathBuf> {
-    let line = info.split(|&b| b == b'\n').find_map(|l| l.strip_prefix(b"Path="))?;
+    let line = info
+        .split(|&b| b == b'\n')
+        .find_map(|l| l.strip_prefix(b"Path="))?;
     // A relative path belongs to another drive's Trash, not this one.
-    line.starts_with(b"/").then(|| PathBuf::from(clipboard::decode(line)))
+    line.starts_with(b"/")
+        .then(|| PathBuf::from(clipboard::decode(line)))
 }
 
 #[cfg(test)]
@@ -137,7 +174,10 @@ mod tests {
         let back = Step::Moved(vec![(d.join("c"), d.join("a"))]);
         assert!(run(back, &AtomicBool::new(false)).is_err());
         assert_eq!(fs::read_to_string(d.join("c")).unwrap(), "kept");
-        assert_eq!(original_path(b"[Trash Info]\nPath=/a%20b\n"), Some("/a b".into()));
+        assert_eq!(
+            original_path(b"[Trash Info]\nPath=/a%20b\n"),
+            Some("/a b".into())
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -10,15 +10,28 @@ pub struct Place {
 /// Headed groups, leaving out empty ones.
 pub type Sections = Vec<(&'static str, Vec<Place>)>;
 
-const FOLDERS: [&str; 6] = ["Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"];
+const FOLDERS: [&str; 6] = [
+    "Desktop",
+    "Downloads",
+    "Documents",
+    "Pictures",
+    "Music",
+    "Videos",
+];
 
 pub fn load(home: &Path) -> Sections {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-    let mut places = vec![Place { label: "Home".into(), path: home.to_path_buf() }];
+    let mut places = vec![Place {
+        label: "Home".into(),
+        path: home.to_path_buf(),
+    }];
     places.extend(
         FOLDERS
             .iter()
-            .map(|name| Place { label: (*name).into(), path: home.join(name) })
+            .map(|name| Place {
+                label: (*name).into(),
+                path: home.join(name),
+            })
             .filter(|p| p.path.is_dir()),
     );
     let mut pinned = bookmarks(&read(home.join(".config/gtk-3.0/bookmarks")));
@@ -26,7 +39,10 @@ pub fn load(home: &Path) -> Sections {
     pinned.retain(|pin| places.iter().all(|p| p.path != pin.path));
     let trash = crate::undo::trash_folder(home);
     if trash.is_dir() {
-        places.push(Place { label: "Trash".into(), path: trash });
+        places.push(Place {
+            label: "Trash".into(),
+            path: trash,
+        });
     }
     let drives = drives(&read("/proc/self/mounts".into()));
     [("Places", places), ("Pinned", pinned), ("Drives", drives)]
@@ -90,9 +106,10 @@ fn drives(mounts: &str) -> Vec<Place> {
             }
             seen.push(device);
             let path = PathBuf::from(at);
-            let label = path
-                .file_name()
-                .map_or_else(|| "File system".into(), |n| n.to_string_lossy().into_owned());
+            let label = path.file_name().map_or_else(
+                || "File system".into(),
+                |n| n.to_string_lossy().into_owned(),
+            );
             Some(Place { label, path })
         })
         .collect()
@@ -117,7 +134,13 @@ mod tests {
     #[test]
     fn reads_bookmarks_with_and_without_labels() {
         let found = bookmarks("file:///tmp/a%20b\nfile:///srv/x Work stuff\nsftp://host/ y\n");
-        let pairs: Vec<_> = found.iter().map(|p| (p.label.as_str(), p.path.to_str())).collect();
-        assert_eq!(pairs, [("a b", Some("/tmp/a b")), ("Work stuff", Some("/srv/x"))]);
+        let pairs: Vec<_> = found
+            .iter()
+            .map(|p| (p.label.as_str(), p.path.to_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [("a b", Some("/tmp/a b")), ("Work stuff", Some("/srv/x"))]
+        );
     }
 }

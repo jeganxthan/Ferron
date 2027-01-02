@@ -23,7 +23,9 @@ pub fn read() -> io::Result<Content> {
     let types = Command::new("wl-paste").arg("--list-types").output()?;
     let types = String::from_utf8_lossy(&types.stdout).into_owned();
     if types.lines().any(|t| t == FILES) {
-        let list = Command::new("wl-paste").args(["--no-newline", "--type", FILES]).output()?;
+        let list = Command::new("wl-paste")
+            .args(["--no-newline", "--type", FILES])
+            .output()?;
         let paths = parse(&list.stdout);
         if !paths.is_empty() {
             return Ok(Content::Files(paths));
@@ -36,7 +38,11 @@ fn image_type(types: &str) -> Option<&str> {
     let mut images = types.lines().filter(|t| extension(t).is_some());
     let first = images.next()?;
     // PNG loses nothing, so take it when there is a choice.
-    Some(if types.lines().any(|t| t == "image/png") { "image/png" } else { first })
+    Some(if types.lines().any(|t| t == "image/png") {
+        "image/png"
+    } else {
+        first
+    })
 }
 
 fn extension(mime: &str) -> Option<&'static str> {
@@ -57,14 +63,19 @@ pub fn save_image(dir: &Path, mime: &str) -> io::Result<PathBuf> {
     let extension = extension(mime).ok_or_else(|| io::Error::other("Unknown image type"))?;
     let (path, file) = create(dir, extension)?;
     // The image goes straight to the file, not through this process.
-    let status = Command::new("wl-paste").args(["--type", mime]).stdout(file).status();
+    let status = Command::new("wl-paste")
+        .args(["--type", mime])
+        .stdout(file)
+        .status();
     let empty = fs::metadata(&path).map_or(true, |m| m.len() == 0);
     match status {
         Ok(status) if status.success() && !empty => Ok(path),
         result => {
             let _ = fs::remove_file(&path);
             result?;
-            Err(io::Error::other("The image could not be read from the clipboard"))
+            Err(io::Error::other(
+                "The image could not be read from the clipboard",
+            ))
         }
     }
 }
@@ -157,13 +168,19 @@ mod tests {
             PathBuf::from(OsString::from_vec(b"/caf\xc3\xa9/\xff".to_vec())),
         ];
         assert_eq!(parse(list(&paths).as_bytes()), paths);
-        assert_eq!(parse(b"# note\r\nhttps://x/y\r\nfile://localhost/etc\n"), [PathBuf::from("/etc")]);
+        assert_eq!(
+            parse(b"# note\r\nhttps://x/y\r\nfile://localhost/etc\n"),
+            [PathBuf::from("/etc")]
+        );
         assert_eq!(parse(b"file:///100%"), [PathBuf::from("/100%")]);
     }
 
     #[test]
     fn png_is_preferred_and_other_types_are_not_images() {
-        assert_eq!(image_type("text/html\nimage/jpeg\nimage/png"), Some("image/png"));
+        assert_eq!(
+            image_type("text/html\nimage/jpeg\nimage/png"),
+            Some("image/png")
+        );
         assert_eq!(image_type("image/jpeg\nSAVE_TARGETS"), Some("image/jpeg"));
         assert_eq!(image_type("text/plain"), None);
     }

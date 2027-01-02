@@ -53,11 +53,17 @@ pub fn rename(from: &Path, new_name: &str) -> io::Result<PathBuf> {
 /// `gio` implements the freedesktop trash, including the ones on other drives.
 /// A failure is reported; the file is never deleted outright instead.
 pub fn trash(paths: &[PathBuf]) -> io::Result<()> {
-    let output = Command::new("gio").arg("trash").arg("--").args(paths).output()?;
+    let output = Command::new("gio")
+        .arg("trash")
+        .arg("--")
+        .args(paths)
+        .output()?;
     if output.status.success() {
         return Ok(());
     }
-    Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    Err(io::Error::other(
+        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    ))
 }
 
 /// `name`, then `name (2)`, `name (3)`, keeping a file's extension last.
@@ -137,10 +143,17 @@ fn create(from: &Path, to: &Path, meta: &Metadata) -> io::Result<Node> {
         Ok(Node::Dir)
     } else if meta.is_file() {
         let source = File::open(from)?;
-        let target = OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+        let target = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(to)?;
         Ok(Node::File(source, target))
     } else {
-        Err(io::Error::other(format!("{} is not a regular file", from.display())))
+        Err(io::Error::other(format!(
+            "{} is not a regular file",
+            from.display()
+        )))
     }
 }
 
@@ -195,7 +208,9 @@ fn remove(path: &Path) -> io::Result<()> {
 /// Copies `from` into the folder `into` under a free name. A copy that fails or
 /// is cancelled is removed again.
 fn copy_into(from: &Path, into: &Path, job: &mut Job) -> io::Result<PathBuf> {
-    let name = from.file_name().ok_or_else(|| io::Error::other("Nothing to copy"))?;
+    let name = from
+        .file_name()
+        .ok_or_else(|| io::Error::other("Nothing to copy"))?;
     let meta = from.symlink_metadata()?;
     for n in 1.. {
         let to = into.join(numbered(name, n, meta.is_dir()));
@@ -227,14 +242,20 @@ pub fn transfer(
     if meta.is_dir() && into.canonicalize()?.starts_with(from.canonicalize()?) {
         return Err(io::Error::other("A folder cannot go inside itself"));
     }
-    let mut job = Job { cancel, copied: 0, progress };
+    let mut job = Job {
+        cancel,
+        copied: 0,
+        progress,
+    };
     if !moving {
         return copy_into(from, into, &mut job);
     }
     if from.parent() == Some(into) {
         return Ok(from.to_owned());
     }
-    let name = from.file_name().ok_or_else(|| io::Error::other("Nothing to move"))?;
+    let name = from
+        .file_name()
+        .ok_or_else(|| io::Error::other("Nothing to move"))?;
     for n in 1.. {
         let to = into.join(numbered(name, n, meta.is_dir()));
         match rename_noreplace(from, &to) {
@@ -258,7 +279,11 @@ pub fn move_to(from: &Path, to: &Path, cancel: &AtomicBool) -> io::Result<()> {
     }
     let meta = from.symlink_metadata()?;
     let node = create(from, to, &meta)?;
-    let mut job = Job { cancel, copied: 0, progress: &mut |_| {} };
+    let mut job = Job {
+        cancel,
+        copied: 0,
+        progress: &mut |_| {},
+    };
     if let Err(e) = fill(node, from, to, &meta, &mut job) {
         let _ = remove(to);
         return Err(e);
@@ -306,8 +331,14 @@ mod tests {
     #[test]
     fn new_folders_are_numbered() {
         let d = Dir::new(&std::env::temp_dir(), "newdir");
-        assert_eq!(new_folder(&d.path("dst")).unwrap(), d.path("dst/New folder"));
-        assert_eq!(new_folder(&d.path("dst")).unwrap(), d.path("dst/New folder (2)"));
+        assert_eq!(
+            new_folder(&d.path("dst")).unwrap(),
+            d.path("dst/New folder")
+        );
+        assert_eq!(
+            new_folder(&d.path("dst")).unwrap(),
+            d.path("dst/New folder (2)")
+        );
     }
 
     #[test]
@@ -316,7 +347,10 @@ mod tests {
         fs::write(d.path("dst/a.txt"), "old").unwrap();
         let to = run(&d.path("src/a.txt"), &d.path("dst"), false).unwrap();
         assert_eq!(to, d.path("dst/a (2).txt"));
-        assert_eq!((d.read("dst/a.txt"), d.read("dst/a (2).txt")), ("old".into(), "new".into()));
+        assert_eq!(
+            (d.read("dst/a.txt"), d.read("dst/a (2).txt")),
+            ("old".into(), "new".into())
+        );
         assert_eq!(d.read("src/a.txt"), "new");
     }
 
@@ -325,7 +359,10 @@ mod tests {
         let d = Dir::new(&std::env::temp_dir(), "tree");
         run(&d.path("src"), &d.path("dst"), false).unwrap();
         assert_eq!(d.read("dst/src/sub/b"), "deep");
-        assert_eq!(fs::read_link(d.path("dst/src/link")).unwrap(), Path::new("a.txt"));
+        assert_eq!(
+            fs::read_link(d.path("dst/src/link")).unwrap(),
+            Path::new("a.txt")
+        );
     }
 
     #[test]
@@ -343,7 +380,10 @@ mod tests {
         fs::write(d.path("dst/a.txt"), "old").unwrap();
         run(&d.path("src/a.txt"), &d.path("dst"), true).unwrap();
         assert!(!d.path("src/a.txt").exists());
-        assert_eq!((d.read("dst/a.txt"), d.read("dst/a (2).txt")), ("old".into(), "new".into()));
+        assert_eq!(
+            (d.read("dst/a.txt"), d.read("dst/a (2).txt")),
+            ("old".into(), "new".into())
+        );
     }
 
     #[test]

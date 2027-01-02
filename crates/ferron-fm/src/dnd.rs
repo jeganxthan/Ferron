@@ -61,7 +61,9 @@ impl App {
         self.press = None;
         self.last_click = None;
         let paths = self.browser.selection();
-        let (Some(manager), Some(device)) = (&self.data_manager, &self.data_device) else { return };
+        let (Some(manager), Some(device)) = (&self.data_manager, &self.data_device) else {
+            return;
+        };
         if paths.is_empty() {
             return;
         }
@@ -70,7 +72,12 @@ impl App {
         let icon = self.compositor.create_surface(qh);
         source.start_drag(device, self.window.wl_surface(), Some(&icon), serial);
         let pool = self.draw_drag_icon(&icon, &describe(&paths));
-        self.drag = Some(Drag { source, paths, icon, _pool: pool });
+        self.drag = Some(Drag {
+            source,
+            paths,
+            icon,
+            _pool: pool,
+        });
     }
 
     fn draw_drag_icon(&mut self, surface: &wl_surface::WlSurface, label: &str) -> Option<SlotPool> {
@@ -79,7 +86,9 @@ impl App {
         let w = (self.fonts.measure(px, label).0 + 24 * scale).min(320 * scale);
         let h = 28 * scale;
         let mut pool = SlotPool::new((w * h * 4) as usize, &self.shm).ok()?;
-        let (buffer, bytes) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888).ok()?;
+        let (buffer, bytes) = pool
+            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+            .ok()?;
         // SAFETY: the slot is page-aligned and only this function writes to it.
         let pixels = unsafe {
             std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u32>(), bytes.len() / 4)
@@ -89,7 +98,14 @@ impl App {
         let rect = Rect::new(0, 0, w, h);
         canvas.fill_rounded_rect(rect, (8 * scale) as f32, self.colors.bar);
         canvas.fill_rounded_rect(rect, (8 * scale) as f32, self.colors.selected);
-        self.fonts.draw(&mut canvas, 12 * scale, 19 * scale, px, self.colors.text, label);
+        self.fonts.draw(
+            &mut canvas,
+            12 * scale,
+            19 * scale,
+            px,
+            self.colors.text,
+            label,
+        );
         surface.set_buffer_scale(scale);
         buffer.attach_to(surface).ok()?;
         surface.damage_buffer(0, 0, w, h);
@@ -113,7 +129,10 @@ impl App {
         };
         if let Some(drag) = &self.drag {
             // Not into itself, and not where it already is.
-            let pointless = drag.paths.iter().all(|p| p.parent() == Some(target.as_path()));
+            let pointless = drag
+                .paths
+                .iter()
+                .all(|p| p.parent() == Some(target.as_path()));
             if pointless || drag.paths.iter().any(|p| target.starts_with(p)) {
                 return None;
             }
@@ -145,10 +164,17 @@ impl App {
     fn drop_own(&mut self, paths: Vec<PathBuf>, into: PathBuf) {
         let copy = self.modifiers.ctrl;
         self.start("Dropping".into(), true, move |cancel, progress| {
-            let device = |p: Option<&std::path::Path>| p.and_then(|p| fs::metadata(p).ok()).map(|m| m.dev());
+            let device =
+                |p: Option<&std::path::Path>| p.and_then(|p| fs::metadata(p).ok()).map(|m| m.dev());
             // As other file managers do: move within a drive, copy across drives.
             let moving = !copy && device(paths[0].parent()) == device(Some(&into));
-            let mut done = Transfer { paths, into, moving, announce: true }.run(None, cancel, progress);
+            let mut done = Transfer {
+                paths,
+                into,
+                moving,
+                announce: true,
+            }
+            .run(None, cancel, progress);
             done.select = None;
             done
         });
@@ -161,13 +187,23 @@ impl App {
             offer.destroy();
         }
         let paths = list.map(|l| clipboard::parse(&l));
-        self.start("Copying".into(), true, move |cancel, progress| match paths {
-            Ok(paths) if !paths.is_empty() => {
-                Transfer { paths, into, moving: false, announce: false }.run(None, cancel, progress)
-            }
-            Ok(_) => Done::from(Err(io::Error::other("Only local files can be dropped here"))),
-            Err(e) => Done::from(Err(e)),
-        });
+        self.start(
+            "Copying".into(),
+            true,
+            move |cancel, progress| match paths {
+                Ok(paths) if !paths.is_empty() => Transfer {
+                    paths,
+                    into,
+                    moving: false,
+                    announce: false,
+                }
+                .run(None, cancel, progress),
+                Ok(_) => Done::from(Err(io::Error::other(
+                    "Only local files can be dropped here",
+                ))),
+                Err(e) => Done::from(Err(e)),
+            },
+        );
     }
 }
 
@@ -232,14 +268,32 @@ impl DataDeviceHandler for App {
 }
 
 impl DataOfferHandler for App {
-    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
 
-    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
 }
 
 impl App {
     fn end_drag(&mut self, source: &WlDataSource) {
-        if self.drag.as_ref().is_some_and(|d| d.source.inner() == source) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.source.inner() == source)
+        {
             self.drag = None;
             self.drop_hover = None;
             self.dirty = true;
@@ -248,7 +302,14 @@ impl App {
 }
 
 impl DataSourceHandler for App {
-    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: Option<String>) {}
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
 
     fn send_request(
         &mut self,
@@ -258,7 +319,9 @@ impl DataSourceHandler for App {
         _: String,
         pipe: WritePipe,
     ) {
-        let Some(drag) = self.drag.as_ref().filter(|d| d.source.inner() == source) else { return };
+        let Some(drag) = self.drag.as_ref().filter(|d| d.source.inner() == source) else {
+            return;
+        };
         let list = clipboard::list(&drag.paths);
         let mut file = File::from(OwnedFd::from(pipe));
         // A slow reader must not stall the window.

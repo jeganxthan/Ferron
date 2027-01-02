@@ -32,6 +32,8 @@ optdepends=(
   'wl-screenrec: screen recording from quick settings'
   'slurp: region selection for screenshots and recording'
   'qrencode: Wi-Fi QR code generation'
+  'wl-clipboard: copy and paste in the Files app'
+  'glib2: Trash and Open with in the Files app'
   'wireplumber: audio volume and device switching'
 )
 provides=('ferron-desktop')
