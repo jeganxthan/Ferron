@@ -13,8 +13,18 @@ pub struct Service {
 
 /// The first one is the default.
 pub const SERVICES: [Service; 3] = [
-    Service { id: "free", name: "Bing and Wikipedia, without a key", endpoint: "", site: "" },
-    Service { id: "tavily", name: "Tavily", endpoint: "https://api.tavily.com/search", site: "tavily.com" },
+    Service {
+        id: "free",
+        name: "Bing and Wikipedia, without a key",
+        endpoint: "",
+        site: "",
+    },
+    Service {
+        id: "tavily",
+        name: "Tavily",
+        endpoint: "https://api.tavily.com/search",
+        site: "tavily.com",
+    },
     Service {
         id: "brave",
         name: "Brave Search",
@@ -51,6 +61,9 @@ pub fn save(search: &Search) -> io::Result<()> {
 
 impl Search {
     pub fn service(&self) -> &'static Service {
-        SERVICES.iter().find(|s| s.id == self.service).unwrap_or(&SERVICES[0])
+        SERVICES
+            .iter()
+            .find(|s| s.id == self.service)
+            .unwrap_or(&SERVICES[0])
     }
 }

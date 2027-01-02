@@ -99,7 +99,10 @@ pub struct SvgCache {
 impl SvgCache {
     /// Cache smooth white alpha masks for small monochrome icons.
     pub fn icon_masks() -> Self {
-        Self { mask: true, ..Self::default() }
+        Self {
+            mask: true,
+            ..Self::default()
+        }
     }
 
     pub fn get_or_render(
@@ -122,7 +125,7 @@ impl SvgCache {
                     for x in (0..width as usize).step_by(4) {
                         let mut alpha = 0;
                         for row in rows.chunks_exact(width as usize) {
-                            alpha += row[x..x+4].iter().map(|p| p >> 24).sum::<u32>();
+                            alpha += row[x..x + 4].iter().map(|p| p >> 24).sum::<u32>();
                         }
                         mask.push(((alpha + 8) / 16) * 0x01010101);
                     }

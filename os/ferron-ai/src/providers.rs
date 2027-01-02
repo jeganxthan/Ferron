@@ -19,17 +19,29 @@ type Key = Option<String>;
 
 const MAX_AUDIO: u64 = 64 << 20;
 /// Helps Whisper spell commands. It says nothing about this computer.
-const HINT: &str = "Open VS Code. Open Brave. Open Firefox in tab 2. Minimize this window. Go to tab 3.";
+const HINT: &str =
+    "Open VS Code. Open Brave. Open Firefox in tab 2. Minimize this window. Go to tab 3.";
 const CARTESIA_VERSION: &str = "2024-11-13";
 
 fn or<'a>(value: &'a str, default: &'a str) -> &'a str {
-    if value.trim().is_empty() { default } else { value.trim() }
+    if value.trim().is_empty() {
+        default
+    } else {
+        value.trim()
+    }
 }
 
 /// Names end up in URLs, headers and forms.
 fn plain(value: &str) -> Result<&str> {
-    let ok = value.len() <= 200 && value.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '"'));
-    if ok && !value.contains("..") { Ok(value) } else { Err("Check the model ID and voice.".into()) }
+    let ok = value.len() <= 200
+        && value
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '?' | '#' | '"'));
+    if ok && !value.contains("..") {
+        Ok(value)
+    } else {
+        Err("Check the model ID and voice.".into())
+    }
 }
 
 /// The full URL of one service. Only the host of the entered URL matters for known services.
@@ -45,9 +57,13 @@ fn url(kind: Kind, engine: &Engine) -> Result<Url> {
             "https://api.elevenlabs.io/v1/text-to-speech/{}?output_format=pcm_24000",
             or(voice, "JBFqnCBsd6RMkjVDRZzb")
         ),
-        (Provider::ElevenLabs, Kind::Listen) => "https://api.elevenlabs.io/v1/speech-to-text".into(),
+        (Provider::ElevenLabs, Kind::Listen) => {
+            "https://api.elevenlabs.io/v1/speech-to-text".into()
+        }
         (Provider::Deepgram, Kind::Speak) => {
-            format!("https://api.deepgram.com/v1/speak?model={model}&encoding=linear16&container=wav")
+            format!(
+                "https://api.deepgram.com/v1/speak?model={model}&encoding=linear16&container=wav"
+            )
         }
         (Provider::Deepgram, Kind::Listen) => {
             format!("https://api.deepgram.com/v1/listen?model={model}&smart_format=true")
@@ -85,7 +101,9 @@ fn request(kind: Kind, engine: &Engine, key: Key) -> Result<RequestBuilder> {
         Provider::ElevenLabs => request.header("xi-api-key", key),
         Provider::Deepgram => request.header("Authorization", format!("Token {key}")),
         Provider::Gemini => request.header("x-goog-api-key", key),
-        Provider::Cartesia => request.bearer_auth(key).header("Cartesia-Version", CARTESIA_VERSION),
+        Provider::Cartesia => request
+            .bearer_auth(key)
+            .header("Cartesia-Version", CARTESIA_VERSION),
         _ => request.bearer_auth(key),
     })
 }
@@ -93,16 +111,27 @@ fn request(kind: Kind, engine: &Engine, key: Key) -> Result<RequestBuilder> {
 /// The explanation inside an error reply, without anything that could be a secret or markup.
 fn reason(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
-    let text = ["/error/message", "/detail/message", "/message", "/err_msg", "/error", "/detail"]
-        .iter()
-        .find_map(|path| value.pointer(path)?.as_str())?;
+    let text = [
+        "/error/message",
+        "/detail/message",
+        "/message",
+        "/err_msg",
+        "/error",
+        "/detail",
+    ]
+    .iter()
+    .find_map(|path| value.pointer(path)?.as_str())?;
     let text: String = text.chars().filter(|c| !c.is_control()).take(160).collect();
     (!text.trim().is_empty()).then(|| text.trim().trim_end_matches('.').to_owned())
 }
 
 fn send(request: RequestBuilder) -> Result<Response> {
     let response = request.send().map_err(|e| {
-        if e.is_timeout() { "The speech provider took too long to answer." } else { "Couldn't reach the speech provider." }
+        if e.is_timeout() {
+            "The speech provider took too long to answer."
+        } else {
+            "Couldn't reach the speech provider."
+        }
     })?;
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
@@ -123,13 +152,21 @@ fn send(request: RequestBuilder) -> Result<Response> {
     })
 }
 
-fn form(request: RequestBuilder, fields: &[(&str, &str)], file: &str, audio: &[u8]) -> RequestBuilder {
+fn form(
+    request: RequestBuilder,
+    fields: &[(&str, &str)],
+    file: &str,
+    audio: &[u8],
+) -> RequestBuilder {
     const BOUNDARY: &str = "ferron-4b1f7c2e9a6d4c0f";
     let mut body = Vec::new();
     for (name, value) in fields {
         let value = value.replace(['\r', '\n'], "");
         body.extend(
-            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes(),
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .bytes(),
         );
     }
     body.extend(
@@ -142,7 +179,10 @@ fn form(request: RequestBuilder, fields: &[(&str, &str)], file: &str, audio: &[u
     body.extend(audio);
     body.extend(format!("\r\n--{BOUNDARY}--\r\n").bytes());
     request
-        .header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}"))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
         .body(body)
 }
 
@@ -167,7 +207,9 @@ pub fn transcribe(engine: &Engine, key: Key, pcm: &[u8], rate: usize) -> Result<
         ]}]})),
         _ => form(request, &[("model", model), ("response_format", "json"), ("prompt", HINT)], "file", &audio),
     };
-    let reply: Value = send(request)?.json().map_err(|_| "Invalid speech response.")?;
+    let reply: Value = send(request)?
+        .json()
+        .map_err(|_| "Invalid speech response.")?;
     transcript(provider, &reply).ok_or("The provider returned no text.".into())
 }
 
@@ -189,7 +231,8 @@ pub fn speech(engine: &Engine, key: Key, text: &str) -> Result<Vec<u8>> {
     let provider = voices::provider(&engine.endpoint);
     let (model, voice) = (engine.model.trim(), engine.voice.trim());
     if let Some(function) = voices::nvidia_function(&engine.endpoint) {
-        return riva::synthesize(function, key, text, voice, model).map(|pcm| wav(&pcm, riva::SPEECH_RATE));
+        return riva::synthesize(function, key, text, voice, model)
+            .map(|pcm| wav(&pcm, riva::SPEECH_RATE));
     }
     let request = request(Kind::Speak, engine, key)?;
     let request = match provider {
@@ -226,12 +269,18 @@ pub fn speech(engine: &Engine, key: Key, text: &str) -> Result<Vec<u8>> {
     let audio = match provider {
         Provider::ElevenLabs => wav(&audio, 24_000),
         Provider::Gemini => {
-            let reply: Value = serde_json::from_slice(&audio).map_err(|_| "Invalid speech response.")?;
+            let reply: Value =
+                serde_json::from_slice(&audio).map_err(|_| "Invalid speech response.")?;
             let data = reply
                 .pointer("/candidates/0/content/parts/0/inlineData/data")
                 .and_then(Value::as_str)
                 .ok_or("The provider returned no audio.")?;
-            wav(&BASE64.decode(data).map_err(|_| "Invalid speech response.")?, 24_000)
+            wav(
+                &BASE64
+                    .decode(data)
+                    .map_err(|_| "Invalid speech response.")?,
+                24_000,
+            )
         }
         _ => repair(audio),
     };
@@ -276,35 +325,105 @@ mod tests {
     use super::*;
 
     fn engine(endpoint: &str, model: &str, voice: &str) -> Engine {
-        Engine { custom: true, endpoint: endpoint.into(), model: model.into(), voice: voice.into(), ..Engine::default() }
+        Engine {
+            custom: true,
+            endpoint: endpoint.into(),
+            model: model.into(),
+            voice: voice.into(),
+            ..Engine::default()
+        }
     }
 
     #[test]
     fn every_provider_gets_its_own_address() {
         for (kind, base, model, voice, expected) in [
-            (Kind::Speak, "https://api.fish.audio/v1/tts", "s3-pro-free", "", "https://api.fish.audio/v1/tts"),
-            (Kind::Listen, "https://api.fish.audio", "", "", "https://api.fish.audio/v1/asr"),
-            (Kind::Speak, "https://api.elevenlabs.io/v1", "eleven_v4", "abc", "https://api.elevenlabs.io/v1/text-to-speech/abc?output_format=pcm_24000"),
-            (Kind::Listen, "https://api.deepgram.com", "nova-3", "", "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true"),
-            (Kind::Speak, "https://generativelanguage.googleapis.com", "models/tts", "", "https://generativelanguage.googleapis.com/v1beta/models/tts:generateContent"),
-            (Kind::Listen, "https://api.groq.com/openai/v1/audio/transcriptions", "whisper-large-v3", "", "https://api.groq.com/openai/v1/audio/transcriptions"),
+            (
+                Kind::Speak,
+                "https://api.fish.audio/v1/tts",
+                "s3-pro-free",
+                "",
+                "https://api.fish.audio/v1/tts",
+            ),
+            (
+                Kind::Listen,
+                "https://api.fish.audio",
+                "",
+                "",
+                "https://api.fish.audio/v1/asr",
+            ),
+            (
+                Kind::Speak,
+                "https://api.elevenlabs.io/v1",
+                "eleven_v4",
+                "abc",
+                "https://api.elevenlabs.io/v1/text-to-speech/abc?output_format=pcm_24000",
+            ),
+            (
+                Kind::Listen,
+                "https://api.deepgram.com",
+                "nova-3",
+                "",
+                "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true",
+            ),
+            (
+                Kind::Speak,
+                "https://generativelanguage.googleapis.com",
+                "models/tts",
+                "",
+                "https://generativelanguage.googleapis.com/v1beta/models/tts:generateContent",
+            ),
+            (
+                Kind::Listen,
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                "whisper-large-v3",
+                "",
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+            ),
         ] {
-            assert_eq!(url(kind, &engine(base, model, voice)).unwrap().as_str(), expected);
+            assert_eq!(
+                url(kind, &engine(base, model, voice)).unwrap().as_str(),
+                expected
+            );
         }
-        assert!(url(Kind::Speak, &engine("https://api.elevenlabs.io", "m", "../../x")).is_err());
+        assert!(
+            url(
+                Kind::Speak,
+                &engine("https://api.elevenlabs.io", "m", "../../x")
+            )
+            .is_err()
+        );
         assert!(url(Kind::Speak, &engine("http://x.test/v1", "m", "")).is_err());
-        assert!(check(Kind::Speak, &engine("https://api.fish.audio", "s1", ""), None).is_err());
+        assert!(
+            check(
+                Kind::Speak,
+                &engine("https://api.fish.audio", "s1", ""),
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn reads_every_reply_format() {
         let deepgram = json!({"results": {"channels": [{"alternatives": [{"transcript": "hi"}]}]}});
         assert_eq!(transcript(Provider::Deepgram, &deepgram).unwrap(), "hi");
-        assert_eq!(transcript(Provider::Fish, &json!({"text": "hi", "duration": 1})).unwrap(), "hi");
-        assert_eq!(transcript(Provider::Gemini, &json!({"candidates": [{}]})).unwrap(), "");
+        assert_eq!(
+            transcript(Provider::Fish, &json!({"text": "hi", "duration": 1})).unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            transcript(Provider::Gemini, &json!({"candidates": [{}]})).unwrap(),
+            ""
+        );
         assert!(transcript(Provider::OpenAi, &json!({"error": "x"})).is_none());
-        assert_eq!(reason(r#"{"status":400,"message":"Bad model."}"#).unwrap(), "Bad model");
-        assert_eq!(reason(r#"{"error":{"message":"No quota"}}"#).unwrap(), "No quota");
+        assert_eq!(
+            reason(r#"{"status":400,"message":"Bad model."}"#).unwrap(),
+            "Bad model"
+        );
+        assert_eq!(
+            reason(r#"{"error":{"message":"No quota"}}"#).unwrap(),
+            "No quota"
+        );
         assert!(reason("<html>").is_none());
     }
 

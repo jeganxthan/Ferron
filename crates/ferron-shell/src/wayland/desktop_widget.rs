@@ -103,13 +103,7 @@ impl DesktopWidget {
         }
     }
 
-    fn paint(
-        &mut self,
-        frame: &Arc<Frame>,
-        scale: i32,
-        compositor: &CompositorState,
-        shm: &Shm,
-    ) {
+    fn paint(&mut self, frame: &Arc<Frame>, scale: i32, compositor: &CompositorState, shm: &Shm) {
         let (width, height) = self.size;
         let same = self.painted.as_ref().is_some_and(|p| Arc::ptr_eq(p, frame));
         if !self.configured || same {
@@ -189,7 +183,9 @@ impl ShellApp {
                 .filter(|(_, placement)| placement.center)
                 .filter_map(|(id, _)| {
                     let id = crate::extension::intern(id)?;
-                    let frame = self.extensions.frame(id, Surface::Card, popup.scale.max(1.) as f32)?;
+                    let frame =
+                        self.extensions
+                            .frame(id, Surface::Card, popup.scale.max(1.) as f32)?;
                     Some(center::Card::new(id, frame.clone()))
                 })
                 .collect();
@@ -258,10 +254,7 @@ impl ShellApp {
                         viewport,
                         layer,
                         configured: false,
-                        position_file: position_file(
-                            id,
-                            info.name.as_deref().unwrap_or("default"),
-                        ),
+                        position_file: position_file(id, info.name.as_deref().unwrap_or("default")),
                         position: (0, 0),
                         limit,
                         grab: None,

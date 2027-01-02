@@ -265,7 +265,8 @@ impl Winit {
             Err(err) => {
                 debug!("failed building default dmabuf feedback, falling back to v3: {err:?}");
                 let primary_formats = renderer.dmabuf_formats();
-                ferron.dmabuf_state
+                ferron
+                    .dmabuf_state
                     .create_global::<State>(&ferron.display_handle, primary_formats)
             }
         };
@@ -366,7 +367,8 @@ impl Winit {
 
             self.backend.submit(Some(damage)).unwrap();
 
-            let mut presentation_feedbacks = ferron.take_presentation_feedbacks(output, &res.states);
+            let mut presentation_feedbacks =
+                ferron.take_presentation_feedbacks(output, &res.states);
             presentation_feedbacks.presented::<_, smithay::utils::Monotonic>(
                 get_monotonic_time(),
                 Refresh::Unknown,

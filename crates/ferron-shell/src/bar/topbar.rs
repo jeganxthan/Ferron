@@ -386,7 +386,6 @@ pub fn draw(
     black: bool,
     theme: ThemeKind,
 ) {
-
     let padding = (12.0 * scale).round() as i32;
     let logo_sz = (16.0 * scale).round().max(1.0) as i32;
 
@@ -503,7 +502,9 @@ pub fn draw(
     }
     let draw_extensions = |cv: &mut Canvas<'_>, tint: bool| {
         for (id, slot) in &extensions {
-            if let Some((_, frame)) = frames.iter().find(|(other, f)| other == id && f.tint == tint)
+            if let Some((_, frame)) = frames
+                .iter()
+                .find(|(other, f)| other == id && f.tint == tint)
             {
                 frame.draw_physical(cv, slot.x, slot.y);
             }
@@ -709,7 +710,7 @@ mod tests {
     fn small_svg_preserves_partial_edge_coverage() {
         let mut cache = SvgCache::icon_masks();
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3.4"/></svg>"#;
-        let mut pixels = cache.get_or_render("circle",svg,8,8).unwrap().to_vec();
+        let mut pixels = cache.get_or_render("circle", svg, 8, 8).unwrap().to_vec();
         let mut white = pixels.clone();
         tint_foreground(&mut pixels, true, Color::TRANSPARENT);
         tint_foreground(&mut white, false, Color::TRANSPARENT);
@@ -747,8 +748,7 @@ mod tests {
             for (id, slot) in [(a_id, a), (b_id, b)] {
                 let x = slot.x + slot.w / 2;
                 let menu = GlobalMenuSnapshot::default();
-                let hit =
-                    hover_target(x as f64, 10., w, h, &mut fonts, None, &menu, layout, scale);
+                let hit = hover_target(x as f64, 10., w, h, &mut fonts, None, &menu, layout, scale);
                 assert_eq!(hit, HoverTarget::Extension(id));
                 let anchor =
                     status_anchor_logical_x(hit, 1200, 28, &mut fonts, None, layout, 320, scale)
@@ -1016,7 +1016,10 @@ mod tests {
     }
 
     fn with_ai(ai: Placement, tray_count: usize) -> Layout<'static> {
-        Layout { ai, ..layout(tray_count) }
+        Layout {
+            ai,
+            ..layout(tray_count)
+        }
     }
 
     #[test]
@@ -1044,9 +1047,8 @@ mod tests {
             assert!(slots.ai.x + slots.ai.w < w - clock);
             let x = (slots.ai.x + slots.ai.w / 2) as f64;
             let menu = GlobalMenuSnapshot::default();
-            let mut hit = |layout| {
-                hover_target(x, 10., w, h, &mut fonts, None, &menu, layout, scale)
-            };
+            let mut hit =
+                |layout| hover_target(x, 10., w, h, &mut fonts, None, &menu, layout, scale);
             assert_eq!(hit(layout), HoverTarget::Ai);
             assert_ne!(hit(with_ai(Placement::Hidden, 2)), HoverTarget::Ai);
         }
@@ -1063,8 +1065,17 @@ mod tests {
             assert!(slots.menu_right < slots.island.x);
             assert_eq!(slots.island.y, 0);
             let menu = GlobalMenuSnapshot::default();
-            let hit = hover_target((w / 2) as f64, 10., w, h, &mut Fonts::new(), None, &menu,
-                with_ai(Placement::Island, 0), scale);
+            let hit = hover_target(
+                (w / 2) as f64,
+                10.,
+                w,
+                h,
+                &mut Fonts::new(),
+                None,
+                &menu,
+                with_ai(Placement::Island, 0),
+                scale,
+            );
             assert_eq!(hit, HoverTarget::Island);
 
             let mut buf = vec![0; (w * h) as usize];
@@ -1097,8 +1108,7 @@ mod tests {
         let item = menu.menus[0].clone();
         menu.menus = vec![item; 40];
         let mut last = |ai| {
-            let bounds =
-                menu_item_bounds(1200, 28, &mut fonts, None, &menu, with_ai(ai, 0), 1.);
+            let bounds = menu_item_bounds(1200, 28, &mut fonts, None, &menu, with_ai(ai, 0), 1.);
             bounds.last().map(|(_, r)| r.x + r.w).unwrap()
         };
         assert!(last(Placement::Hidden) > 540);

@@ -67,7 +67,10 @@ fn fields(mut data: &[u8], wanted: u64) -> Option<Vec<&[u8]>> {
 /// Explains a failed call. The second value tells whether another try can help.
 fn failure(status: &str, message: &str) -> (String, bool) {
     if message.contains("worker") || matches!(status, "4" | "14") {
-        return ("NVIDIA has no free server for this speech model right now. Try again later.".into(), true);
+        return (
+            "NVIDIA has no free server for this speech model right now. Try again later.".into(),
+            true,
+        );
     }
     let text = match status {
         "7" | "16" => "NVIDIA rejected the API key for this speech model.".into(),
@@ -75,13 +78,22 @@ fn failure(status: &str, message: &str) -> (String, bool) {
         "8" => "NVIDIA's request limit was reached. Try again later.".into(),
         _ => format!(
             "NVIDIA speech error: {}",
-            message.chars().filter(|c| !c.is_control()).take(160).collect::<String>()
+            message
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect::<String>()
         ),
     };
     (text, false)
 }
 
-fn attempt(function: &str, key: &str, method: &str, body: Vec<u8>) -> std::result::Result<Vec<u8>, (String, bool)> {
+fn attempt(
+    function: &str,
+    key: &str,
+    method: &str,
+    body: Vec<u8>,
+) -> std::result::Result<Vec<u8>, (String, bool)> {
     let no = |text: &str| (text.to_owned(), false);
     let response = Client::builder()
         .timeout(Duration::from_secs(45))
@@ -95,8 +107,20 @@ fn attempt(function: &str, key: &str, method: &str, body: Vec<u8>) -> std::resul
         .bearer_auth(key)
         .body(body)
         .send()
-        .map_err(|e| if e.is_timeout() { failure("4", "") } else { no("Couldn't reach NVIDIA.") })?;
-    let header = |name| response.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        .map_err(|e| {
+            if e.is_timeout() {
+                failure("4", "")
+            } else {
+                no("Couldn't reach NVIDIA.")
+            }
+        })?;
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+    };
     match response.status().as_u16() {
         200 => {}
         401 | 403 => return Err(failure("16", "")),
@@ -107,8 +131,12 @@ fn attempt(function: &str, key: &str, method: &str, body: Vec<u8>) -> std::resul
     if !matches!(header("grpc-status"), "" | "0") {
         return Err(failure(header("grpc-status"), header("grpc-message")));
     }
-    let reply = response.bytes().map_err(|_| no("NVIDIA's answer was interrupted."))?;
-    message(&reply).map(<[u8]>::to_vec).ok_or_else(|| no("NVIDIA sent no usable answer."))
+    let reply = response
+        .bytes()
+        .map_err(|_| no("NVIDIA's answer was interrupted."))?;
+    message(&reply)
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| no("NVIDIA sent no usable answer."))
 }
 
 /// Removes the gRPC frame around a single uncompressed message.
@@ -160,7 +188,12 @@ fn transcript(reply: &[u8]) -> Option<String> {
 
 pub fn recognize(function: &str, key: Option<String>, pcm: &[u8], rate: usize) -> Result<String> {
     let request = recognize_request(pcm, rate);
-    let reply = call(function, key, "nvidia.riva.asr.RivaSpeechRecognition/Recognize", &request)?;
+    let reply = call(
+        function,
+        key,
+        "nvidia.riva.asr.RivaSpeechRecognition/Recognize",
+        &request,
+    )?;
     transcript(&reply).ok_or("NVIDIA sent an invalid transcript.".into())
 }
 
@@ -197,11 +230,28 @@ fn speech_request(text: &str, name: &str, model: &str) -> Vec<u8> {
 }
 
 /// Returns mono 16-bit audio at `SPEECH_RATE`.
-pub fn synthesize(function: &str, key: Option<String>, text: &str, name: &str, model: &str) -> Result<Vec<u8>> {
+pub fn synthesize(
+    function: &str,
+    key: Option<String>,
+    text: &str,
+    name: &str,
+    model: &str,
+) -> Result<Vec<u8>> {
     let request = speech_request(text, name, model);
-    let reply = call(function, key, "nvidia.riva.tts.RivaSpeechSynthesis/Synthesize", &request)?;
-    let audio = fields(&reply, 1).ok_or("NVIDIA sent invalid audio.")?.concat();
-    if audio.is_empty() { Err("NVIDIA sent no audio.".into()) } else { Ok(audio) }
+    let reply = call(
+        function,
+        key,
+        "nvidia.riva.tts.RivaSpeechSynthesis/Synthesize",
+        &request,
+    )?;
+    let audio = fields(&reply, 1)
+        .ok_or("NVIDIA sent invalid audio.")?
+        .concat();
+    if audio.is_empty() {
+        Err("NVIDIA sent no audio.".into())
+    } else {
+        Ok(audio)
+    }
 }
 
 #[cfg(test)]
@@ -213,11 +263,17 @@ mod tests {
         let speech = speech_request("Hi", "", "magpie-tts-multilingual");
         assert_eq!(fields(&speech, 1).unwrap(), [b"Hi"]);
         assert_eq!(fields(&speech, 2).unwrap(), [b"en-US"]);
-        assert_eq!(fields(&speech, 5).unwrap(), [b"Magpie-Multilingual.EN-US.Aria"]);
+        assert_eq!(
+            fields(&speech, 5).unwrap(),
+            [b"Magpie-Multilingual.EN-US.Aria"]
+        );
         let audio = vec![7; 300];
         let request = recognize_request(&audio, 16_000);
         assert_eq!(fields(&request, 2).unwrap(), [&audio[..]]);
-        assert_eq!(fields(fields(&request, 1).unwrap()[0], 3).unwrap(), [b"en-US"]);
+        assert_eq!(
+            fields(fields(&request, 1).unwrap()[0], 3).unwrap(),
+            [b"en-US"]
+        );
         if let Ok(dir) = std::env::var("RIVA_DUMP_DIR") {
             std::fs::write(format!("{dir}/speech"), speech).unwrap();
             std::fs::write(format!("{dir}/recognize"), request).unwrap();
@@ -235,7 +291,10 @@ mod tests {
             number(&mut result, 2, 1);
             bytes(&mut reply, 1, &result);
         }
-        assert_eq!(transcript(&reply).unwrap().trim(), "open firefox and search");
+        assert_eq!(
+            transcript(&reply).unwrap().trim(),
+            "open firefox and search"
+        );
         assert_eq!(transcript(b"").unwrap(), "");
         assert!(transcript(&reply[..reply.len() - 9]).is_none());
         let mut framed = vec![0];

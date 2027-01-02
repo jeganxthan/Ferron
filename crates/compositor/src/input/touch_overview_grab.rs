@@ -13,9 +13,9 @@ use smithay::input::{tablet, SeatHandler};
 use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 
+use crate::ferron::State;
 use crate::input::AnyStartData;
 use crate::layout::workspace::{Workspace, WorkspaceId};
-use crate::ferron::State;
 use crate::window::Mapped;
 
 // When the touch is stationary for this much time, it becomes an interactive move.
@@ -153,7 +153,8 @@ impl TouchOverviewGrab {
                 .is_some(),
             GestureState::InteractiveMove => {
                 let window = self.window.as_ref().unwrap();
-                if let Some((output, pos_within_output)) = data.ferron.output_under(self.new_location)
+                if let Some((output, pos_within_output)) =
+                    data.ferron.output_under(self.new_location)
                 {
                     let output = output.clone();
                     data.ferron.layout.interactive_move_update(

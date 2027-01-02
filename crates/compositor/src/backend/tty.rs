@@ -64,8 +64,8 @@ use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
 
 use super::{IpcOutputMap, RenderResult};
 use crate::backend::OutputId;
-use crate::frame_clock::FrameClock;
 use crate::ferron::{Ferron, RedrawState, State};
+use crate::frame_clock::FrameClock;
 use crate::render_helpers::debug::draw_damage;
 use crate::render_helpers::renderer::AsGlesRenderer;
 use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
@@ -481,7 +481,10 @@ impl Tty {
 
         event_loop
             .insert_source(notifier, move |event, _, state| {
-                state.backend.tty().on_session_event(&mut state.ferron, event);
+                state
+                    .backend
+                    .tty()
+                    .on_session_event(&mut state.ferron, event);
             })
             .unwrap();
 
@@ -624,7 +627,8 @@ impl Tty {
                 //
                 // Slightly cursed to do from an idle... But we don't have State here conveniently,
                 // and it should be fine to delay this until the loop callback.
-                ferron.event_loop
+                ferron
+                    .event_loop
                     .insert_idle(|state| state.release_held_inputs(InputTime::now()));
 
                 self.libinput.suspend();
@@ -1206,9 +1210,11 @@ impl Tty {
 
                 // Disable and destroy the dmabuf global.
                 if let Some(global) = self.dmabuf_global.take() {
-                    ferron.dmabuf_state
+                    ferron
+                        .dmabuf_state
                         .disable_global::<State>(&ferron.display_handle, &global);
-                    ferron.event_loop
+                    ferron
+                        .event_loop
                         .insert_source(
                             Timer::from_duration(Duration::from_secs(10)),
                             move |_, _, state| {
@@ -2317,7 +2323,12 @@ impl Tty {
         }
     }
 
-    pub fn set_output_on_demand_vrr(&mut self, ferron: &mut Ferron, output: &Output, enable_vrr: bool) {
+    pub fn set_output_on_demand_vrr(
+        &mut self,
+        ferron: &mut Ferron,
+        output: &Output,
+        enable_vrr: bool,
+    ) {
         let _span = tracy_client::span!("Tty::set_output_on_demand_vrr");
 
         let output_state = ferron.output_state.get_mut(output).unwrap();

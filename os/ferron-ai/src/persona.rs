@@ -48,7 +48,11 @@ pub struct Persona {
 
 impl Default for Persona {
     fn default() -> Self {
-        Self { name: "sir".into(), style: STYLES[0].id.into(), custom: String::new() }
+        Self {
+            name: "sir".into(),
+            style: STYLES[0].id.into(),
+            custom: String::new(),
+        }
     }
 }
 
@@ -69,7 +73,12 @@ pub fn save(persona: &Persona) -> io::Result<()> {
     let path = path()?;
     fs::create_dir_all(path.parent().unwrap())?;
     let new = path.with_extension("json.new");
-    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)?;
     file.write_all(&serde_json::to_vec_pretty(persona)?)?;
     file.sync_all()?;
     fs::rename(new, path)
@@ -77,7 +86,12 @@ pub fn save(persona: &Persona) -> io::Result<()> {
 
 impl Persona {
     pub fn name(&self) -> String {
-        let name: String = self.name.chars().filter(|c| !c.is_control()).take(NAME_LIMIT).collect();
+        let name: String = self
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(NAME_LIMIT)
+            .collect();
         name.trim().into()
     }
 
@@ -87,7 +101,12 @@ impl Persona {
         if self.style == CUSTOM && !own.is_empty() {
             return own;
         }
-        STYLES.iter().find(|s| s.id == self.style).unwrap_or(&STYLES[0]).prompt.into()
+        STYLES
+            .iter()
+            .find(|s| s.id == self.style)
+            .unwrap_or(&STYLES[0])
+            .prompt
+            .into()
     }
 
     pub fn system(&self) -> String {
@@ -134,13 +153,25 @@ mod tests {
         p.name = "  ".into();
         assert_eq!(p.system(), "Talk like a pirate.");
         let old: Persona = serde_json::from_str(r#"{"name":"Sam"}"#).unwrap();
-        assert_eq!((old.name.as_str(), old.style.as_str()), ("Sam", "assistant"));
+        assert_eq!(
+            (old.name.as_str(), old.style.as_str()),
+            ("Sam", "assistant")
+        );
     }
 
     #[test]
     fn short_replies_use_the_name() {
-        assert_eq!(address("Switched to workspace 3.", "sir"), "Switched to workspace 3, sir.");
-        for same in ["Which app?", "Yes, sir.", "One.\nTwo.", "See https://a.org.", "Wait..."] {
+        assert_eq!(
+            address("Switched to workspace 3.", "sir"),
+            "Switched to workspace 3, sir."
+        );
+        for same in [
+            "Which app?",
+            "Yes, sir.",
+            "One.\nTwo.",
+            "See https://a.org.",
+            "Wait...",
+        ] {
             assert_eq!(address(same, "sir"), same);
         }
         assert_eq!(address("Done.", ""), "Done.");

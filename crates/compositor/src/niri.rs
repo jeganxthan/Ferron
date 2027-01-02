@@ -900,7 +900,9 @@ impl State {
         // Needs to be called after updating the keyboard focus.
         self.ferron.refresh_layout();
 
-        self.ferron.cursor_manager.check_cursor_image_surface_alive();
+        self.ferron
+            .cursor_manager
+            .check_cursor_image_surface_alive();
         self.ferron.refresh_pointer_outputs();
         self.ferron.global_space.refresh();
         self.ferron.refresh_idle_inhibit();
@@ -1437,15 +1439,18 @@ impl State {
             // The Dynamic Island keeps the keyboard until it is closed. Its commands can open a
             // window on another output, which must not take the rest of the sentence.
             let island = || {
-                self.ferron.mapped_layer_surfaces.keys().find_map(|surface| {
-                    (surface.namespace() == "ferron-island"
-                        && surface.layer() == Layer::Overlay
-                        && surface.cached_state().keyboard_interactivity
-                            == wlr_layer::KeyboardInteractivity::Exclusive)
-                        .then(|| KeyboardFocus::LayerShell {
-                            surface: surface.wl_surface().clone(),
-                        })
-                })
+                self.ferron
+                    .mapped_layer_surfaces
+                    .keys()
+                    .find_map(|surface| {
+                        (surface.namespace() == "ferron-island"
+                            && surface.layer() == Layer::Overlay
+                            && surface.cached_state().keyboard_interactivity
+                                == wlr_layer::KeyboardInteractivity::Exclusive)
+                            .then(|| KeyboardFocus::LayerShell {
+                                surface: surface.wl_surface().clone(),
+                            })
+                    })
             };
 
             let mut surface = grab_on_layer(Layer::Overlay).or_else(island);
@@ -2139,7 +2144,9 @@ impl State {
         }
 
         let config = self.ferron.config.borrow().outputs.clone();
-        self.ferron.output_management_state.on_config_changed(config);
+        self.ferron
+            .output_management_state
+            .on_config_changed(config);
     }
 
     pub fn modify_output_config<F>(&mut self, name: &str, fun: F)
@@ -2284,7 +2291,9 @@ impl State {
         self.ferron.on_ipc_outputs_changed();
 
         let new_config = self.backend.ipc_outputs().lock().unwrap().clone();
-        self.ferron.output_management_state.notify_changes(new_config);
+        self.ferron
+            .output_management_state
+            .notify_changes(new_config);
     }
 
     pub fn open_screenshot_ui(&mut self, show_pointer: bool, path: Option<String>) {
@@ -2313,9 +2322,13 @@ impl State {
         self.cancel_pointing_grabs();
 
         self.backend.with_primary_renderer(|renderer| {
-            self.ferron
-                .screenshot_ui
-                .open(renderer, screenshots, default_output, show_pointer, path)
+            self.ferron.screenshot_ui.open(
+                renderer,
+                screenshots,
+                default_output,
+                show_pointer,
+                path,
+            )
         });
 
         self.ferron
@@ -2327,11 +2340,11 @@ impl State {
     /// Cancel pointing device grabs like drag-and-drop, etc.
     pub fn cancel_pointing_grabs(&mut self) {
         let time = InputTime::now();
-        self.ferron
-            .seat
-            .get_pointer()
-            .unwrap()
-            .unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        self.ferron.seat.get_pointer().unwrap().unset_grab(
+            self,
+            SERIAL_COUNTER.next_serial(),
+            time,
+        );
         if let Some(touch) = self.ferron.seat.get_touch() {
             touch.unset_grab(self);
         }
@@ -2366,7 +2379,10 @@ impl State {
         self.backend.with_primary_renderer(|renderer| {
             match self.ferron.screenshot_ui.capture(renderer) {
                 Ok((size, pixels)) => {
-                    if let Err(err) = self.ferron.save_screenshot(size, pixels, write_to_disk, path) {
+                    if let Err(err) = self
+                        .ferron
+                        .save_screenshot(size, pixels, write_to_disk, path)
+                    {
                         warn!("error saving screenshot: {err:?}");
                     }
                 }
@@ -2656,7 +2672,11 @@ impl Ferron {
         let compositor_state = CompositorState::new_v6::<State>(&display_handle);
         let xdg_shell_state = XdgShellState::new_with_capabilities::<State>(
             &display_handle,
-            [WmCapabilities::Fullscreen, WmCapabilities::Maximize, WmCapabilities::Minimize],
+            [
+                WmCapabilities::Fullscreen,
+                WmCapabilities::Maximize,
+                WmCapabilities::Minimize,
+            ],
         );
         let xdg_decoration_state =
             XdgDecorationState::new_with_filter::<State, _>(&display_handle, |client| {
@@ -2762,9 +2782,12 @@ impl Ferron {
             .insert_source(
                 Timer::from_duration(XDG_ACTIVATION_TOKEN_TIMEOUT),
                 |_, _, state| {
-                    state.ferron.activation_state.retain_tokens(|_, token_data| {
-                        token_data.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT
-                    });
+                    state
+                        .ferron
+                        .activation_state
+                        .retain_tokens(|_, token_data| {
+                            token_data.timestamp.elapsed() < XDG_ACTIVATION_TOKEN_TIMEOUT
+                        });
                     TimeoutAction::ToDuration(XDG_ACTIVATION_TOKEN_TIMEOUT)
                 },
             )
@@ -3727,9 +3750,7 @@ impl Ferron {
         self.window_under(pos)
     }
 
-    pub fn titlebar_under_cursor(
-        &self,
-    ) -> Option<(smithay::desktop::Window, Point<f64, Logical>)> {
+    pub fn titlebar_under_cursor(&self) -> Option<(smithay::desktop::Window, Point<f64, Logical>)> {
         if self.is_locked()
             || self.layout.is_overview_open()
             || self.screenshot_ui.is_open()

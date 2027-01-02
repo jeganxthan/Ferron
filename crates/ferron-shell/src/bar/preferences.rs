@@ -144,8 +144,8 @@ mod tests {
     use super::*;
     #[test]
     fn migrates_old_names_and_round_trips() {
-        let prefs = parse(br#"["tray","ram","ram-topbar","../x-topbar","new-topbar","gone"]"#)
-            .unwrap();
+        let prefs =
+            parse(br#"["tray","ram","ram-topbar","../x-topbar","new-topbar","gone"]"#).unwrap();
         let names: Vec<_> = prefs.items.iter().map(|i| i.name()).collect();
         assert_eq!(names, ["tray", "ram-topbar", "new-topbar"]);
         assert!(prefs.show_app_menu);

@@ -53,8 +53,18 @@ fn parse(data: &[u8]) -> io::Result<Widgets> {
     let entries = [
         ("calendar", old.desktop, old.center, BTreeMap::new()),
         ("weather", old.weather_desktop, old.weather_center, weather),
-        ("codex", old.codex_desktop, old.codex_center, BTreeMap::new()),
-        ("claude", old.claude_desktop, old.claude_center, BTreeMap::new()),
+        (
+            "codex",
+            old.codex_desktop,
+            old.codex_center,
+            BTreeMap::new(),
+        ),
+        (
+            "claude",
+            old.claude_desktop,
+            old.claude_center,
+            BTreeMap::new(),
+        ),
     ];
     Ok(Widgets(
         entries
@@ -100,7 +110,10 @@ mod tests {
         assert!(widgets.0["calendar-widget"].center && !widgets.0["calendar-widget"].desktop);
         assert_eq!(widgets.0["weather-widget"].settings["city"], "Oslo");
         assert!(widgets.0["codex-widget"].center);
-        assert_eq!(parse(&serde_json::to_vec(&widgets).unwrap()).unwrap(), widgets);
+        assert_eq!(
+            parse(&serde_json::to_vec(&widgets).unwrap()).unwrap(),
+            widgets
+        );
         assert!(parse(b"{}").unwrap().0.is_empty());
     }
 }

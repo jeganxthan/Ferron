@@ -499,7 +499,10 @@ fn island_keeps_keyboard_on_another_output() {
         f.double_roundtrip(id);
         f.niri_state().update_keyboard_focus();
         let focus = f.ferron().keyboard_focus.clone();
-        assert!(matches!(focus, crate::ferron::KeyboardFocus::LayerShell { .. }));
+        assert!(matches!(
+            focus,
+            crate::ferron::KeyboardFocus::LayerShell { .. }
+        ));
 
         // A window opens on the other output.
         f.niri_focus_output(2);

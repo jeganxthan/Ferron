@@ -34,8 +34,8 @@ use smithay::wayland::shell::xdg::{
 };
 use wayland_backend::server::Credentials;
 
-use crate::handlers::KdeDecorationsModeState;
 use crate::ferron::ClientState;
+use crate::handlers::KdeDecorationsModeState;
 
 pub mod id;
 pub mod region;
@@ -189,11 +189,15 @@ impl WakeWatch {
     fn update(&mut self, now: Duration, boot: Duration) -> bool {
         let asleep = boot.saturating_sub(now);
         // The clocks are read one after the other, so ignore tiny differences.
-        if self.asleep.is_some_and(|old| asleep > old + Duration::from_millis(100)) {
+        if self
+            .asleep
+            .is_some_and(|old| asleep > old + Duration::from_millis(100))
+        {
             self.woke_at = Some(now);
         }
         self.asleep = Some(asleep);
-        self.woke_at.is_some_and(|at| now.saturating_sub(at) < Self::GRACE)
+        self.woke_at
+            .is_some_and(|at| now.saturating_sub(at) < Self::GRACE)
     }
 }
 

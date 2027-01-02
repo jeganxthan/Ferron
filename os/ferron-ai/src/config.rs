@@ -7,9 +7,12 @@ pub const PREVIOUS: &str = "ferron-action:v3";
 pub const LEGACY: &str = "ferron-action:v2";
 
 pub fn action_model() -> &'static str {
-    let Some(home) = env::var_os("HOME") else { return LEGACY };
+    let Some(home) = env::var_os("HOME") else {
+        return LEGACY;
+    };
     let dir = PathBuf::from(home).join(".local/share/ferron/ai/models");
-    [AETHER, PREVIOUS].into_iter()
+    [AETHER, PREVIOUS]
+        .into_iter()
         .find(|id| dir.join(format!("{id}.gguf")).is_file())
         .unwrap_or(LEGACY)
 }

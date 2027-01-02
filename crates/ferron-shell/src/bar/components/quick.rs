@@ -598,7 +598,8 @@ fn monitor_name(sink: &str, sources: &str) -> Option<String> {
         return None;
     }
     let monitor = format!("{sink}.monitor");
-    sources.lines()
+    sources
+        .lines()
         .any(|line| line.split_whitespace().nth(1) == Some(monitor.as_str()))
         .then_some(monitor)
 }
@@ -611,9 +612,11 @@ fn desktop_monitor() -> io::Result<String> {
     };
     let sink = query(&["get-default-sink"])?;
     let sources = query(&["list", "short", "sources"])?;
-    monitor_name(&sink, &sources).ok_or_else(|| io::Error::other(
-        "No monitor for the selected sound output. Check the output or choose Audio → Off.",
-    ))
+    monitor_name(&sink, &sources).ok_or_else(|| {
+        io::Error::other(
+            "No monitor for the selected sound output. Check the output or choose Audio → Off.",
+        )
+    })
 }
 
 fn add_desktop_audio(cmd: &mut Command, backend: RecorderBackend, monitor: &str) {
@@ -687,17 +690,17 @@ fn build_recorder_command(
                 }
             }
         }
-       RecorderBackend::WfRecorder => {
-    cmd.arg("-f").arg(path).args(["-r", options.fps.as_str()]);
+        RecorderBackend::WfRecorder => {
+            cmd.arg("-f").arg(path).args(["-r", options.fps.as_str()]);
 
-    // Prevent the recorder from hanging on a static screen.
-    cmd.arg("-D");
+            // Prevent the recorder from hanging on a static screen.
+            cmd.arg("-D");
 
-    if let Some(geometry) = geometry {
-        cmd.arg("-g").arg(geometry);
-    } else if let Some(name) = output {
-        cmd.arg("-o").arg(name);
-    }
+            if let Some(geometry) = geometry {
+                cmd.arg("-g").arg(geometry);
+            } else if let Some(name) = output {
+                cmd.arg("-o").arg(name);
+            }
             if let Some(filter) = options.resolution.wf_recorder_filter() {
                 cmd.args(["-F", filter]);
             }
@@ -789,17 +792,15 @@ fn record(
     let mut child = cmd
         .spawn()
         .map_err(|e| io::Error::other(format!("Cannot start {}: {e}", backend.name())))?;
-let (status, stop_requested) = loop {
-    if let Some(status) = child.try_wait()? {
-        break (status, false);
-    }
+    let (status, stop_requested) = loop {
+        if let Some(status) = child.try_wait()? {
+            break (status, false);
+        }
 
-    if stop.recv_timeout(Duration::from_millis(300))
-        != Err(mpsc::RecvTimeoutError::Timeout)
-    {
-        break (stop_recorder_child(&mut child)?, true);
-    }
-};
+        if stop.recv_timeout(Duration::from_millis(300)) != Err(mpsc::RecvTimeoutError::Timeout) {
+            break (stop_recorder_child(&mut child)?, true);
+        }
+    };
     if !recording_saved(status, stop_requested, &path) {
         if path.metadata().is_ok_and(|m| m.len() == 0) {
             let _ = fs::remove_file(&path);
@@ -954,11 +955,11 @@ fn parse_geometry(value: &str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BluetoothCommand, BluetoothEvent, BluetoothState, Controls, RecordFps, RecordOptions,
-        RecordQuality, RecordResolution, RecorderBackend, State, ThemeKind, Update,
-        RecordAudio, add_desktop_audio, build_recorder_command, detect_recorder_in, monitor_name,
-        mp4_is_complete, parse_geometry,
-        recording_saved, stop_recorder_child_with_timeouts, window_mode,
+        BluetoothCommand, BluetoothEvent, BluetoothState, Controls, RecordAudio, RecordFps,
+        RecordOptions, RecordQuality, RecordResolution, RecorderBackend, State, ThemeKind, Update,
+        add_desktop_audio, build_recorder_command, detect_recorder_in, monitor_name,
+        mp4_is_complete, parse_geometry, recording_saved, stop_recorder_child_with_timeouts,
+        window_mode,
     };
     use std::{
         ffi::OsString,
@@ -1074,16 +1075,28 @@ mod tests {
         let sources = "1 mic module
 2 hdmi.monitor module
 3\tspeakers.monitor\tmodule";
-        assert_eq!(monitor_name("speakers", sources).as_deref(), Some("speakers.monitor"));
+        assert_eq!(
+            monitor_name("speakers", sources).as_deref(),
+            Some("speakers.monitor")
+        );
         assert_eq!(monitor_name("headset", sources), None);
         assert_eq!(monitor_name("", sources), None);
         for (backend, expected) in [
-            (RecorderBackend::WlScreenrec, vec!["--audio", "--audio-device", "speakers.monitor"]),
-            (RecorderBackend::WfRecorder, vec!["--audio=speakers.monitor"]),
+            (
+                RecorderBackend::WlScreenrec,
+                vec!["--audio", "--audio-device", "speakers.monitor"],
+            ),
+            (
+                RecorderBackend::WfRecorder,
+                vec!["--audio=speakers.monitor"],
+            ),
         ] {
             let mut cmd = std::process::Command::new(backend.name());
             add_desktop_audio(&mut cmd, backend, "speakers.monitor");
-            assert!(cmd.get_args().eq(expected.into_iter().map(std::ffi::OsStr::new)));
+            assert!(
+                cmd.get_args()
+                    .eq(expected.into_iter().map(std::ffi::OsStr::new))
+            );
         }
     }
 
@@ -1209,9 +1222,6 @@ mod tests {
             ]
         );
     }
-
-
-
 
     #[test]
     fn reads_target_even_when_popup_has_focus() {

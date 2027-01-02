@@ -15,12 +15,17 @@ pub(super) enum Topic {
 
 impl Topic {
     pub fn number(command: impl Into<String>, n: impl Into<usize>) -> Self {
-        Self::Number { command: command.into(), n: n.into() }
+        Self::Number {
+            command: command.into(),
+            n: n.into(),
+        }
     }
 
     /// "3" after "go to workspace 2" is "go to workspace 3".
     pub fn repeat(&self, text: &str) -> Option<String> {
-        let Self::Number { command, n } = self else { return None };
+        let Self::Number { command, n } = self else {
+            return None;
+        };
         let lower = text.to_lowercase();
         let words: Vec<String> = lower
             .split_whitespace()
@@ -28,15 +33,32 @@ impl Topic {
             .filter(|w| {
                 !matches!(
                     *w,
-                    "" | "no" | "not" | "and" | "now" | "then" | "go" | "to" | "i" | "mean" | "meant" | "sorry"
-                        | "number" | "the" | "one" | "ok" | "okay" | "please" | "also"
+                    "" | "no"
+                        | "not"
+                        | "and"
+                        | "now"
+                        | "then"
+                        | "go"
+                        | "to"
+                        | "i"
+                        | "mean"
+                        | "meant"
+                        | "sorry"
+                        | "number"
+                        | "the"
+                        | "one"
+                        | "ok"
+                        | "okay"
+                        | "please"
+                        | "also"
                 )
             })
             .map(str::to_owned)
             .collect();
         let [word] = words.as_slice() else {
             // "One" is also the number, when nothing else was said.
-            return (lower.trim().trim_end_matches('.') == "one").then(|| command.replace("{}", "1"));
+            return (lower.trim().trim_end_matches('.') == "one")
+                .then(|| command.replace("{}", "1"));
         };
         let number = match word.as_str() {
             "next" => n + 1,
@@ -62,7 +84,10 @@ pub(super) fn correction(text: &str, last: &str) -> Option<Correction> {
     let spaced = lower.replace([',', ';'], " , ");
     let words: Vec<&str> = spaced
         .split_whitespace()
-        .map(|w| w.trim_matches(['"', '“', '”']).trim_end_matches(['.', '!', '?']))
+        .map(|w| {
+            w.trim_matches(['"', '“', '”'])
+                .trim_end_matches(['.', '!', '?'])
+        })
         .filter(|w| !w.is_empty())
         .collect();
     let starts = |list: &[&str]| {
@@ -72,24 +97,70 @@ pub(super) fn correction(text: &str, last: &str) -> Option<Correction> {
         })
     };
     if !starts(&[
-        "no", "nope", "nah", "not", "wrong", "sorry", "incorrect", "actually", "but i", "i mean", "i meant", "i said",
-        "i need", "i want", "i wanted", "i asked", "i am talking", "i'm talking", "i was talking", "i am asking",
-        "i'm asking", "i am looking", "i'm looking", "that's not", "that is not", "thats not", "that's wrong",
-        "it's not", "you are talking", "you're talking", "you are wrong",
+        "no",
+        "nope",
+        "nah",
+        "not",
+        "wrong",
+        "sorry",
+        "incorrect",
+        "actually",
+        "but i",
+        "i mean",
+        "i meant",
+        "i said",
+        "i need",
+        "i want",
+        "i wanted",
+        "i asked",
+        "i am talking",
+        "i'm talking",
+        "i was talking",
+        "i am asking",
+        "i'm asking",
+        "i am looking",
+        "i'm looking",
+        "that's not",
+        "that is not",
+        "thats not",
+        "that's wrong",
+        "it's not",
+        "you are talking",
+        "you're talking",
+        "you are wrong",
     ]) {
         return None;
     }
     // The words after the last "I need", "I mean" and so on.
     let markers: [&[&str]; 17] = [
-        &["search", "the", "web", "for"], &["search", "for"], &["search"], &["looking", "for"], &["asking", "about"],
-        &["asking", "for"], &["asked", "for"], &["asked", "about"], &["talking", "about"], &["i", "need"],
-        &["i", "want"], &["i", "wanted"], &["i", "mean"], &["i", "meant"], &["i", "said"], &["it's"], &["its"],
+        &["search", "the", "web", "for"],
+        &["search", "for"],
+        &["search"],
+        &["looking", "for"],
+        &["asking", "about"],
+        &["asking", "for"],
+        &["asked", "for"],
+        &["asked", "about"],
+        &["talking", "about"],
+        &["i", "need"],
+        &["i", "want"],
+        &["i", "wanted"],
+        &["i", "mean"],
+        &["i", "meant"],
+        &["i", "said"],
+        &["it's"],
+        &["its"],
     ];
     let marked = (0..words.len()).rev().find_map(|i| {
         let marker = markers.iter().find(|m| words[i..].starts_with(m))?;
         // "You are talking about blood" is what went wrong.
-        let theirs = i > 0 && matches!(words[i - 1], "you" | "are" | "you're" | "your" | "ur")
-            && words[..i].iter().rev().take(2).any(|w| w.starts_with("you") || *w == "ur");
+        let theirs = i > 0
+            && matches!(words[i - 1], "you" | "are" | "you're" | "your" | "ur")
+            && words[..i]
+                .iter()
+                .rev()
+                .take(2)
+                .any(|w| w.starts_with("you") || *w == "ur");
         let negated = words.get(i + marker.len()).is_some_and(|w| *w == "not");
         (!theirs && !negated).then_some(i + marker.len())
     });
@@ -100,8 +171,22 @@ pub(super) fn correction(text: &str, last: &str) -> Option<Correction> {
             let skip = words
                 .iter()
                 .take_while(|w| {
-                    matches!(**w, "no" | "nope" | "nah" | "wrong" | "sorry" | "incorrect" | "actually" | "that's" | "that"
-                        | "thats" | "is" | "it's" | "," | "but")
+                    matches!(
+                        **w,
+                        "no" | "nope"
+                            | "nah"
+                            | "wrong"
+                            | "sorry"
+                            | "incorrect"
+                            | "actually"
+                            | "that's"
+                            | "that"
+                            | "thats"
+                            | "is"
+                            | "it's"
+                            | ","
+                            | "but"
+                    )
                 })
                 .count();
             let rest = &words[skip..];
@@ -125,19 +210,26 @@ pub(super) fn correction(text: &str, last: &str) -> Option<Correction> {
             }
         }
     };
-    if let Some(i) = tail.iter().position(|w| matches!(*w, "not" | "instead" | "rather")) {
+    if let Some(i) = tail
+        .iter()
+        .position(|w| matches!(*w, "not" | "instead" | "rather"))
+    {
         wrong = tail.split_off(i);
     }
     let mut refers = false;
     while let Some(w) = tail.first() {
         match *w {
             "the" => refers = true,
-            "," | "to" | "a" | "an" | "about" | "for" | "you" | "know" | "find" | "search" | "is" | "it's" => {}
+            "," | "to" | "a" | "an" | "about" | "for" | "you" | "know" | "find" | "search"
+            | "is" | "it's" => {}
             _ => break,
         }
         tail.remove(0);
     }
-    while tail.last().is_some_and(|w| matches!(*w, "please" | "sir" | "," | "and" | "one" | "but")) {
+    while tail
+        .last()
+        .is_some_and(|w| matches!(*w, "please" | "sir" | "," | "and" | "one" | "but"))
+    {
         tail.pop();
     }
     tail.retain(|w| *w != ",");
@@ -147,9 +239,36 @@ pub(super) fn correction(text: &str, last: &str) -> Option<Correction> {
     // Something else: a thank you, a question, a command or a wish about the answer.
     if matches!(
         *first,
-        "thanks" | "thank" | "problem" | "worries" | "nothing" | "ok" | "okay" | "stop" | "cancel" | "help" | "what" | "why"
-            | "how" | "who" | "when" | "where" | "which" | "more" | "less" | "another" | "short" | "shorter" | "longer"
-            | "simple" | "simpler" | "details" | "that" | "this" | "it" | "them"
+        "thanks"
+            | "thank"
+            | "problem"
+            | "worries"
+            | "nothing"
+            | "ok"
+            | "okay"
+            | "stop"
+            | "cancel"
+            | "help"
+            | "what"
+            | "why"
+            | "how"
+            | "who"
+            | "when"
+            | "where"
+            | "which"
+            | "more"
+            | "less"
+            | "another"
+            | "short"
+            | "shorter"
+            | "longer"
+            | "simple"
+            | "simpler"
+            | "details"
+            | "that"
+            | "this"
+            | "it"
+            | "them"
     ) || preview::looks_like_command(first)
     {
         return None;
@@ -174,8 +293,19 @@ mod tests {
     #[test]
     fn a_number_repeats_the_last_command() {
         let topic = Topic::number("go to workspace {}", 2usize);
-        for (text, n) in [("3", "3"), ("no, 3", "3"), ("and now the third one.", "3"), ("next", "3"), ("previous", "1"), ("one", "1")] {
-            assert_eq!(topic.repeat(text), Some(format!("go to workspace {n}")), "{text}");
+        for (text, n) in [
+            ("3", "3"),
+            ("no, 3", "3"),
+            ("and now the third one.", "3"),
+            ("next", "3"),
+            ("previous", "1"),
+            ("one", "1"),
+        ] {
+            assert_eq!(
+                topic.repeat(text),
+                Some(format!("go to workspace {n}")),
+                "{text}"
+            );
         }
         for text in ["", "no", "open 3", "3 4", "three apples", "to"] {
             assert_eq!(topic.repeat(text), None, "{text}");
@@ -186,21 +316,59 @@ mod tests {
     #[test]
     fn reads_what_was_meant() {
         for (text, query) in [
-            ("no you are talking about blood i need blood programming language", "blood programming language"),
-            ("not blood blood programming language", "blood programming language"),
-            ("No, not blood, blood programming language.", "blood programming language"),
-            ("i mean the programming language", "blood programming language"),
-            ("no, blood programming language", "blood programming language"),
-            ("I want blood programming language not the blood", "blood programming language"),
+            (
+                "no you are talking about blood i need blood programming language",
+                "blood programming language",
+            ),
+            (
+                "not blood blood programming language",
+                "blood programming language",
+            ),
+            (
+                "No, not blood, blood programming language.",
+                "blood programming language",
+            ),
+            (
+                "i mean the programming language",
+                "blood programming language",
+            ),
+            (
+                "no, blood programming language",
+                "blood programming language",
+            ),
+            (
+                "I want blood programming language not the blood",
+                "blood programming language",
+            ),
             ("no search for C++ tutorials please", "c++ tutorials"),
             ("that's not it, i was looking for rust", "rust"),
         ] {
-            assert_eq!(correction(text, "blood language"), Some(Correction::Search(query.into())), "{text}");
+            assert_eq!(
+                correction(text, "blood language"),
+                Some(Correction::Search(query.into())),
+                "{text}"
+            );
         }
-        for text in ["no", "that's wrong", "you are talking about blood", "no not blood"] {
-            assert_eq!(correction(text, "blood language"), Some(Correction::Unclear), "{text}");
+        for text in [
+            "no",
+            "that's wrong",
+            "you are talking about blood",
+            "no not blood",
+        ] {
+            assert_eq!(
+                correction(text, "blood language"),
+                Some(Correction::Unclear),
+                "{text}"
+            );
         }
-        for text in ["no thanks", "i want to open firefox", "who made it?", "i need more details", "open firefox", "nothing"] {
+        for text in [
+            "no thanks",
+            "i want to open firefox",
+            "who made it?",
+            "i need more details",
+            "open firefox",
+            "nothing",
+        ] {
             assert_eq!(correction(text, "blood language"), None, "{text}");
         }
     }

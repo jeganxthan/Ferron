@@ -106,8 +106,7 @@ impl ShellApp {
     pub(super) fn popup_size(&self, bar_id: u32, id: &str) -> Option<(i32, i32)> {
         let scale = self.bars.get(&bar_id)?.scale.max(1.) as f32;
         let frame = self.extensions.frame(id, Surface::Popup, scale)?;
-        (frame.dark == (self.theme == ThemeKind::Black))
-            .then_some((frame.width, frame.height))
+        (frame.dark == (self.theme == ThemeKind::Black)).then_some((frame.width, frame.height))
     }
 
     pub(super) fn request_popup(&mut self, bar_id: u32, id: &'static str) {

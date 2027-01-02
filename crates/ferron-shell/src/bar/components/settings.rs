@@ -545,7 +545,11 @@ pub fn draw_popup_with_audio(
                 muted,
                 row_label,
             );
-            for (idx, (&pill_x, label)) in OPTION_PILL_XS.iter().zip(labels.iter().copied()).enumerate() {
+            for (idx, (&pill_x, label)) in OPTION_PILL_XS
+                .iter()
+                .zip(labels.iter().copied())
+                .enumerate()
+            {
                 let pill = card(pill_x, row_y, OPTION_PILL_W, OPTION_PILL_H);
                 let active = idx == selected;
                 cv.fill_rounded_rect(pill, 7. * scale, if active { blue } else { off });

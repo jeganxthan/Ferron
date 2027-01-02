@@ -18,9 +18,9 @@ use smithay::wayland::shell::xdg::ToplevelCachedState;
 use smithay::wayland::shm::{ShmHandler, ShmState};
 
 use super::xdg_shell::add_mapped_toplevel_pre_commit_hook;
+use crate::ferron::{CastTarget, ClientState, LockState, State};
 use crate::handlers::XDG_ACTIVATION_TOKEN_TIMEOUT;
 use crate::layout::{ActivateWindow, AddWindowTarget, LayoutElement as _};
-use crate::ferron::{CastTarget, ClientState, LockState, State};
 use crate::utils::transaction::Transaction;
 use crate::utils::{is_mapped, send_scale_transform};
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped};
@@ -303,7 +303,9 @@ impl CompositorHandler for State {
                         .stop_casts_for_target(CastTarget::Window { id: id.get() });
 
                     self.ferron.window_mru_ui.remove_window(id);
-                    self.ferron.layout.remove_window(&window, transaction.clone());
+                    self.ferron
+                        .layout
+                        .remove_window(&window, transaction.clone());
                     self.add_default_dmabuf_pre_commit_hook(surface);
 
                     // If this is the only instance, then this transaction will complete
@@ -319,7 +321,9 @@ impl CompositorHandler for State {
                     // Newly-unmapped toplevels must perform the initial commit-configure sequence
                     // afresh.
                     let unmapped = Unmapped::new(window);
-                    self.ferron.unmapped_windows.insert(surface.clone(), unmapped);
+                    self.ferron
+                        .unmapped_windows
+                        .insert(surface.clone(), unmapped);
 
                     if let Some(output) = output {
                         self.ferron.queue_redraw(&output);
@@ -350,7 +354,9 @@ impl CompositorHandler for State {
                 }
 
                 // The toplevel remains mapped.
-                self.ferron.window_mru_ui.update_window(&self.ferron.layout, id);
+                self.ferron
+                    .window_mru_ui
+                    .update_window(&self.ferron.layout, id);
                 self.ferron.layout.update_window(&window, serial);
 
                 // Move the toplevel according to the attach offset.

@@ -1,7 +1,7 @@
 //! Whole utterances only. No generated text, partial input or shell expressions.
 use super::{Chat, Started, window_names};
-use ferron_ai::{Desktop, Result};
 use crate::harness;
+use ferron_ai::{Desktop, Result};
 use std::{
     env,
     os::unix::net::UnixDatagram,
@@ -260,7 +260,12 @@ impl Chat {
             _ => unreachable!(),
         };
         let apps = d.apps()?;
-        let label = d.windows()?.iter().find(|w|w.id==id).map(|w|window_names::label(w,&apps)).ok_or("Window closed.")?;
+        let label = d
+            .windows()?
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| window_names::label(w, &apps))
+            .ok_or("Window closed.")?;
         harness::monitor(d, Some(id), output)?;
         self.recent = None;
         self.last = Some(id);

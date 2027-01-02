@@ -53,13 +53,19 @@ fn parse(dump: &Value, running: bool) -> Vec<Stream> {
                 .iter()
                 .filter_map(Value::as_f64)
                 .collect();
-            (!volumes.is_empty()).then_some(Stream { id: node["id"].as_u64()?, volumes })
+            (!volumes.is_empty()).then_some(Stream {
+                id: node["id"].as_u64()?,
+                volumes,
+            })
         })
         .collect()
 }
 
 fn streams(running: bool) -> Vec<Stream> {
-    let output = Command::new("timeout").args(["2", "pw-dump"]).stderr(Stdio::null()).output();
+    let output = Command::new("timeout")
+        .args(["2", "pw-dump"])
+        .stderr(Stdio::null())
+        .output();
     output
         .ok()
         .and_then(|o| serde_json::from_slice(&o.stdout).ok())
@@ -69,7 +75,11 @@ fn streams(running: bool) -> Vec<Stream> {
 
 /// Soft volumes come on top of the remembered ones and are never saved.
 fn set(stream: &Stream, level: f64) {
-    let volumes: Vec<_> = stream.volumes.iter().map(|v| format!("{:.6}", v * level)).collect();
+    let volumes: Vec<_> = stream
+        .volumes
+        .iter()
+        .map(|v| format!("{:.6}", v * level))
+        .collect();
     let _ = Command::new("timeout")
         .args(["2", "pw-cli", "set-param", &stream.id.to_string(), "Props"])
         .arg(format!("{{ softVolumes: [ {} ] }}", volumes.join(", ")))
@@ -97,7 +107,10 @@ pub fn lower() {
         if OVER.load(Ordering::SeqCst) {
             return;
         }
-        let new: Vec<_> = streams(true).into_iter().filter(|s| !ducked.contains(&s.id)).collect();
+        let new: Vec<_> = streams(true)
+            .into_iter()
+            .filter(|s| !ducked.contains(&s.id))
+            .collect();
         if new.is_empty() {
             return;
         }
@@ -119,7 +132,10 @@ pub fn lower() {
 fn saved() -> Option<(u32, Vec<u64>)> {
     let text = fs::read_to_string(file()?).ok()?;
     let mut parts = text.split_whitespace();
-    Some((parts.next()?.parse().ok()?, parts.filter_map(|p| p.parse().ok()).collect()))
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.filter_map(|p| p.parse().ok()).collect(),
+    ))
 }
 
 /// Brings everything back that this process turned down.
@@ -143,7 +159,10 @@ pub fn recover() {
 }
 
 fn raise(ids: &[u64]) {
-    let streams: Vec<_> = streams(false).into_iter().filter(|s| ids.contains(&s.id)).collect();
+    let streams: Vec<_> = streams(false)
+        .into_iter()
+        .filter(|s| ids.contains(&s.id))
+        .collect();
     fade(&streams, LEVEL, 1., || false);
     if let Some(path) = file() {
         let _ = fs::remove_file(path);

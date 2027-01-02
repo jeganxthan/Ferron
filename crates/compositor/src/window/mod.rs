@@ -322,7 +322,10 @@ impl ResolvedWindowRules {
 
             // Older user configs may not include the Ferron app blur rules from the default config.
             // Keep the built-in glass effect unless a matching rule explicitly overrides it.
-            if matches!(role.app_id.as_deref(), Some("ferron-settings" | "com.rustyfiles.linux")) {
+            if matches!(
+                role.app_id.as_deref(),
+                Some("ferron-settings" | "com.rustyfiles.linux")
+            ) {
                 if resolved.background_effect.blur.is_none() {
                     resolved.background_effect.blur = Some(true);
                 }

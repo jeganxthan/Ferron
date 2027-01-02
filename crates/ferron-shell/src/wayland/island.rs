@@ -1,23 +1,23 @@
 //! Ferron AI conversation. It grows out of the Dynamic Island at the top of the screen.
 use super::*;
 use crate::dynamic_island::Placement;
-use history::{Hit, History, Page};
-use voice::{Event, Voice};
+use history::{History, Hit, Page};
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixDatagram,
     path::PathBuf,
-    thread,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
+use voice::{Event, Voice};
 
-#[path = "island_voice.rs"]
-pub(super) mod voice;
-#[path = "island_history.rs"]
-mod history;
 #[path = "island_answer.rs"]
 mod answer;
+#[path = "island_history.rs"]
+mod history;
+#[path = "island_voice.rs"]
+pub(super) mod voice;
 
 const WIDTH: i32 = 560;
 const HEIGHT: i32 = 470;
@@ -76,8 +76,7 @@ impl Spring {
         let steps = (dt / 0.002).ceil().max(1.);
         let dt = dt / steps;
         for _ in 0..steps as usize {
-            self.velocity +=
-                ((target - self.value) * stiffness - self.velocity * damping) * dt;
+            self.velocity += ((target - self.value) * stiffness - self.velocity * damping) * dt;
             self.value += self.velocity * dt;
         }
     }
@@ -124,10 +123,16 @@ impl Input {
         true
     }
     fn left(&self) -> usize {
-        self.text[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i)
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
     }
     fn right(&self) -> usize {
-        self.text[self.cursor..].chars().next().map_or(self.cursor, |c| self.cursor + c.len_utf8())
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |c| self.cursor + c.len_utf8())
     }
     fn word_left(&self) -> usize {
         let before = self.text[..self.cursor].trim_end();
@@ -186,12 +191,19 @@ pub(super) struct Ai {
 enum Ask {
     Question(String),
     /// An unfinished text. Clear commands in it run right away.
-    Live { text: String, idle: bool },
+    Live {
+        text: String,
+        idle: bool,
+    },
 }
 
 pub(super) enum Reply {
     Answer(String),
-    Live { text: String, status: Option<String>, complete: bool },
+    Live {
+        text: String,
+        status: Option<String>,
+        complete: bool,
+    },
 }
 
 struct Engine {
@@ -211,7 +223,11 @@ impl Engine {
             .ok()?;
         let stdin = child.stdin.take()?;
         let stdout = BufReader::new(child.stdout.take()?);
-        Some(Self { child, stdin, stdout })
+        Some(Self {
+            child,
+            stdin,
+            stdout,
+        })
     }
     fn ask(&mut self, request: &serde_json::Value) -> Option<serde_json::Value> {
         let mut line = request.to_string();
@@ -308,10 +324,16 @@ pub(super) fn install(
         .expect("register voice events");
     handle
         .insert_source(replies, |event, _, app| {
-            let ChannelEvent::Msg(reply) = event else { return };
+            let ChannelEvent::Msg(reply) = event else {
+                return;
+            };
             let reply = match reply {
                 Reply::Answer(reply) => reply,
-                Reply::Live { text, status, complete } => {
+                Reply::Live {
+                    text,
+                    status,
+                    complete,
+                } => {
                     app.island_live(&text, status, complete);
                     return;
                 }
@@ -319,12 +341,20 @@ pub(super) fn install(
             {
                 let ai = &mut app.island_ai;
                 ai.busy = false;
-                let question = app.island.as_ref().map(|i| i.question.clone()).unwrap_or_default();
+                let question = app
+                    .island
+                    .as_ref()
+                    .map(|i| i.question.clone())
+                    .unwrap_or_default();
                 let id = ai.history.add(&question, &reply, ai.command);
                 if std::mem::take(&mut ai.speak_next) {
                     ai.voice.silence();
                     ai.voice.speak(id, &reply);
-                } else if app.island.as_ref().is_some_and(|i| !i.closing && i.power.is_none()) {
+                } else if app
+                    .island
+                    .as_ref()
+                    .is_some_and(|i| !i.closing && i.power.is_none())
+                {
                     ai.voice.announce(id, &reply);
                 } else {
                     // Load the voice now, so the shortcut starts it at once.
@@ -372,7 +402,9 @@ pub(super) fn install(
         .insert_source(rx, |event, _, app| {
             if let ChannelEvent::Msg(request) = event {
                 if let Request::Power(power) = request {
-                    if app.island.as_ref().is_some_and(|i| i.power.is_some()) { return; }
+                    if app.island.as_ref().is_some_and(|i| i.power.is_some()) {
+                        return;
+                    }
                     app.show_island(None, Show::Power);
                     app.island_ai.voice.stop_listening();
                     app.island_ai.voice.stop_speaking();
@@ -392,23 +424,44 @@ pub(super) fn install(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Request { Toggle, Speak, Power(Power) }
+enum Request {
+    Toggle,
+    Speak,
+    Power(Power),
+}
 
 /// Why the island appears.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Show { Open, Power, Voice }
+enum Show {
+    Open,
+    Power,
+    Voice,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Power { Shutdown, Reboot }
+enum Power {
+    Shutdown,
+    Reboot,
+}
 
 impl Power {
     fn label(self) -> &'static str {
-        match self { Self::Shutdown => "Shut Down", Self::Reboot => "Restart" }
+        match self {
+            Self::Shutdown => "Shut Down",
+            Self::Reboot => "Restart",
+        }
     }
     fn confirm(self) {
-        let action = match self { Self::Shutdown => "poweroff", Self::Reboot => "reboot" };
+        let action = match self {
+            Self::Shutdown => "poweroff",
+            Self::Reboot => "reboot",
+        };
         thread::spawn(move || {
-            if !Command::new("/usr/bin/systemctl").arg(action).status().is_ok_and(|s| s.success()) {
+            if !Command::new("/usr/bin/systemctl")
+                .arg(action)
+                .status()
+                .is_ok_and(|s| s.success())
+            {
                 eprintln!("Ferron: system refused {action}");
             }
         });
@@ -418,8 +471,12 @@ impl Power {
 const POWER_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn power_click(x: f64, y: f64, elapsed: Duration) -> Option<bool> {
-    if !(76.0..112.0).contains(&y) || elapsed >= POWER_TIMEOUT { return None; }
-    if (58.0..272.0).contains(&x) { return Some(false); }
+    if !(76.0..112.0).contains(&y) || elapsed >= POWER_TIMEOUT {
+        return None;
+    }
+    if (58.0..272.0).contains(&x) {
+        return Some(false);
+    }
     if (288.0..502.0).contains(&x) && elapsed >= Duration::from_millis(600) {
         return Some(true);
     }
@@ -479,7 +536,13 @@ enum Button {
 
 fn button_at(x: f64, y: f64) -> Option<Button> {
     let right = (WIDTH as f32 + OPEN_WIDTH) / 2.;
-    [(Button::History, HISTORY), (Button::Mic, MIC), (Button::Volume, VOLUME)].into_iter().find_map(|(button, offset)| {
+    [
+        (Button::History, HISTORY),
+        (Button::Mic, MIC),
+        (Button::Volume, VOLUME),
+    ]
+    .into_iter()
+    .find_map(|(button, offset)| {
         let (dx, dy) = (x as f32 - (right - offset), y as f32 - INPUT_HEIGHT / 2.);
         (dx.abs() <= 20. && dy.abs() <= 20.).then_some(button)
     })
@@ -503,7 +566,10 @@ struct View {
 
 impl View {
     fn still(rest: (f32, f32)) -> Self {
-        let still = |value| Spring { value, velocity: 0. };
+        let still = |value| Spring {
+            value,
+            velocity: 0.,
+        };
         Self {
             width: still(rest.0),
             height: still(rest.1),
@@ -536,9 +602,15 @@ impl Island {
         if self.closing {
             return self.rest;
         }
-        if self.power.is_some() { return (OPEN_WIDTH, 132.); }
+        if self.power.is_some() {
+            return (OPEN_WIDTH, 132.);
+        }
         let answer = self.wrapped.as_ref().map_or(0., answer::Layout::view);
-        let content = if self.page == Page::List { history.view() } else { answer };
+        let content = if self.page == Page::List {
+            history.view()
+        } else {
+            answer
+        };
         (OPEN_WIDTH, self.page.top() + content)
     }
 
@@ -641,7 +713,9 @@ impl ShellApp {
     }
 
     fn speak_entry(&mut self, id: u64) {
-        let Some(entry) = self.island_ai.history.find(id).cloned() else { return };
+        let Some(entry) = self.island_ai.history.find(id).cloned() else {
+            return;
+        };
         if self.island.is_none() {
             self.show_island(None, Show::Voice);
             if let Some(island) = self.island.as_mut() {
@@ -659,14 +733,20 @@ impl ShellApp {
     }
 
     fn island_page(&mut self, page: Page) {
-        let Some(island) = self.island.as_mut() else { return };
+        let Some(island) = self.island.as_mut() else {
+            return;
+        };
         let history = &self.island_ai.history;
         let entry = match page {
             Page::Entry(id) => history.find(id),
             _ => history.latest.as_ref(),
         };
         // An answer that is still on its way has no text yet.
-        let answer = if page == Page::Answer && self.island_ai.busy { None } else { entry };
+        let answer = if page == Page::Answer && self.island_ai.busy {
+            None
+        } else {
+            entry
+        };
         island.show(page, answer.map(|e| e.answer.clone()).unwrap_or_default());
     }
 
@@ -700,12 +780,19 @@ impl ShellApp {
         }
         if let Some(island) = self.island.as_mut() {
             if island.closing && !power && island.page != Page::Answer {
-                let answer = self.island_ai.history.latest.as_ref().map(|e| e.answer.clone());
+                let answer = self
+                    .island_ai
+                    .history
+                    .latest
+                    .as_ref()
+                    .map(|e| e.answer.clone());
                 island.show(Page::Answer, answer.unwrap_or_default());
             }
             island.closing = false;
             island.compact_drawn = false;
-            if !power { island.unread = false; }
+            if !power {
+                island.unread = false;
+            }
             island.focus(true);
             return;
         }
@@ -720,7 +807,10 @@ impl ShellApp {
         layer.set_size(WIDTH as u32, HEIGHT as u32);
         layer.set_exclusive_zone(-1);
         let surf = layer.wl_surface();
-        let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(surf, &self.qh, ()));
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|v| v.get_viewport(surf, &self.qh, ()));
         let frac_scale = self
             .frac_mgr
             .as_ref()
@@ -801,7 +891,9 @@ impl ShellApp {
 
     pub(super) fn island_key_released(&mut self, event: &KeyEvent) {
         if let Some(island) = self.island.as_mut() {
-            island.held.take_if(|(held, _)| held.raw_code == event.raw_code);
+            island
+                .held
+                .take_if(|(held, _)| held.raw_code == event.raw_code);
         }
     }
 
@@ -822,7 +914,9 @@ impl ShellApp {
 
     /// `command` marks text that needed no model, which keeps it out of the history.
     fn submit_island(&mut self, command: bool) {
-        let Some(island) = self.island.as_mut() else { return };
+        let Some(island) = self.island.as_mut() else {
+            return;
+        };
         let text = island.input.text.trim().to_owned();
         if self.island_ai.busy || island.power.is_some() {
             return;
@@ -863,17 +957,32 @@ impl ShellApp {
         };
         if island.closing {
             if (self.island_ai.busy || island.unread || self.island_ai.voice.speaking())
-                && matches!(event.kind, PointerEventKind::Press { button: BTN_LEFT, .. }) {
+                && matches!(
+                    event.kind,
+                    PointerEventKind::Press {
+                        button: BTN_LEFT,
+                        ..
+                    }
+                )
+            {
                 self.open_island(None);
             }
             return true;
         }
         if let Some((power, start)) = island.power {
-            if matches!(event.kind, PointerEventKind::Press { button: BTN_LEFT, .. })
-                && let Some(approved) = power_click(event.position.0, event.position.1, start.elapsed())
+            if matches!(
+                event.kind,
+                PointerEventKind::Press {
+                    button: BTN_LEFT,
+                    ..
+                }
+            ) && let Some(approved) =
+                power_click(event.position.0, event.position.1, start.elapsed())
             {
                 self.close_island();
-                if approved { power.confirm(); }
+                if approved {
+                    power.confirm();
+                }
             }
             return true;
         }
@@ -886,16 +995,25 @@ impl ShellApp {
                 island.hover = None;
                 island.pointer = None;
             }
-            PointerEventKind::Press { button: BTN_LEFT, .. } if !island.closing => {
+            PointerEventKind::Press {
+                button: BTN_LEFT, ..
+            } if !island.closing => {
                 island.notice = None;
-                let hit = history::hit(island.page, &self.island_ai.history, island.view.scroll, event.position);
+                let hit = history::hit(
+                    island.page,
+                    &self.island_ai.history,
+                    island.view.scroll,
+                    event.position,
+                );
                 if let Some(hit) = hit {
                     self.history_click(hit);
                     return true;
                 }
                 if island.page != Page::List
                     && let Some(answer) = &island.wrapped
-                    && let Some(index) = answer.copy_at(island.view.scroll, island.page.top(), event.position) {
+                    && let Some(index) =
+                        answer.copy_at(island.view.scroll, island.page.top(), event.position)
+                {
                     island.copying = Some((index, answer::copy(answer.cards[index].code.clone())));
                     return true;
                 }
@@ -930,7 +1048,10 @@ impl ShellApp {
             }
             PointerEventKind::Axis { vertical, .. } => {
                 if vertical.value120 != 0 {
-                    island.scroll(vertical.value120 as f32 / 120. * SCROLL, &self.island_ai.history);
+                    island.scroll(
+                        vertical.value120 as f32 / 120. * SCROLL,
+                        &self.island_ai.history,
+                    );
                 } else if vertical.absolute.is_finite() {
                     // Touchpads move the answer along with the fingers.
                     island.scroll(vertical.absolute as f32, &self.island_ai.history);
@@ -943,7 +1064,9 @@ impl ShellApp {
 
     fn island_voice(&mut self, id: u64, event: Event) {
         let spoken_answer = self.island_ai.voice.from_speech(id);
-        let Some(event) = self.island_ai.voice.accept(id, event) else { return };
+        let Some(event) = self.island_ai.voice.accept(id, event) else {
+            return;
+        };
         if let Some(island) = self.island.as_mut().filter(|i| i.closing) {
             island.compact_drawn = false;
             match event {
@@ -958,7 +1081,13 @@ impl ShellApp {
             }
             return;
         }
-        let Some(island) = self.island.as_mut().filter(|i| !i.closing && i.power.is_none()) else { return };
+        let Some(island) = self
+            .island
+            .as_mut()
+            .filter(|i| !i.closing && i.power.is_none())
+        else {
+            return;
+        };
         match event {
             Event::Partial(text, pause) => {
                 island.input.dictate(&text);
@@ -997,7 +1126,9 @@ impl ShellApp {
 
     /// Lets Ferron act on commands before the text is finished.
     fn check_island(&mut self) {
-        let Some(island) = self.island.as_mut().filter(|i| !i.closing) else { return };
+        let Some(island) = self.island.as_mut().filter(|i| !i.closing) else {
+            return;
+        };
         let text = &island.input.text;
         let idle = if island.checked.0 != *text {
             island.checked = (text.clone(), Instant::now());
@@ -1005,19 +1136,25 @@ impl ShellApp {
             std::mem::take(&mut island.pause)
         } else if std::mem::take(&mut island.pause) {
             true
-        } else if !island.idle && island.input.heard.is_none() && island.checked.1.elapsed() >= IDLE {
+        } else if !island.idle && island.input.heard.is_none() && island.checked.1.elapsed() >= IDLE
+        {
             // Typed commands end with a pause. The microphone reports its own.
             island.idle = true;
             true
         } else {
             return;
         };
-        let _ = self.island_ai.tx.send(Ask::Live { text: text.clone(), idle });
+        let _ = self.island_ai.tx.send(Ask::Live {
+            text: text.clone(),
+            idle,
+        });
     }
 
     fn island_live(&mut self, text: &str, status: Option<String>, complete: bool) {
         let busy = self.island_ai.busy;
-        let Some(island) = self.island.as_mut().filter(|i| !i.closing && !busy) else { return };
+        let Some(island) = self.island.as_mut().filter(|i| !i.closing && !busy) else {
+            return;
+        };
         if let Some(status) = status {
             island.show(Page::Answer, status);
         }
@@ -1033,15 +1170,27 @@ impl ShellApp {
 
     /// Draws the next frame. The compositor paces it with frame callbacks.
     pub(super) fn paint_island(&mut self) -> Option<Duration> {
-        if self.island.as_ref().and_then(|i| i.power).is_some_and(|(_, t)| t.elapsed() >= POWER_TIMEOUT) {
+        if self
+            .island
+            .as_ref()
+            .and_then(|i| i.power)
+            .is_some_and(|(_, t)| t.elapsed() >= POWER_TIMEOUT)
+        {
             self.close_island();
         }
-        if self.island.as_ref().is_some_and(|i| i.power.is_none()) { self.check_island(); }
+        if self.island.as_ref().is_some_and(|i| i.power.is_none()) {
+            self.check_island();
+        }
         let island = self.island.as_mut()?;
         let now = Instant::now();
         let voice = &mut self.island_ai.voice;
         // Listen only while the island is open, and never to Ferron's own voice.
-        if voice.mic && island.power.is_none() && !island.closing && !self.island_ai.busy && !voice.playing() {
+        if voice.mic
+            && island.power.is_none()
+            && !island.closing
+            && !self.island_ai.busy
+            && !voice.playing()
+        {
             voice.listen();
         }
         if let Some((event, at)) = island.held.take() {
@@ -1057,25 +1206,48 @@ impl ShellApp {
             return Some(Duration::from_millis(250));
         }
         if island.wrapped.is_none() {
-            island.wrapped = Some(answer::layout(&mut self.fonts, &island.answer, answer::TEXT_WIDTH));
+            island.wrapped = Some(answer::layout(
+                &mut self.fonts,
+                &island.answer,
+                answer::TEXT_WIDTH,
+            ));
             island.view.scroll = 0.;
         }
 
-        let dt = now.saturating_duration_since(island.last).as_secs_f32().min(0.05);
+        let dt = now
+            .saturating_duration_since(island.last)
+            .as_secs_f32()
+            .min(0.05);
         island.last = now;
         let busy = self.island_ai.busy;
         let speaking = self.island_ai.voice.speaking();
         let compact = island.closing && (busy || island.unread || speaking);
-        if compact && island.compact_drawn { return None; }
+        if compact && island.compact_drawn {
+            return None;
+        }
         let (w, h) = if compact {
-            if busy || speaking { (140., 28.) } else { (120., 28.) }
-        } else { island.target(&self.island_ai.history) };
-        if let Some((index, rx)) = &island.copying && let Ok(ok) = rx.try_recv() {
-            if ok { island.copied = Some((*index, now)); }
-            else { island.notice = Some("Copy failed. Check wl-copy.".into()); }
+            if busy || speaking {
+                (140., 28.)
+            } else {
+                (120., 28.)
+            }
+        } else {
+            island.target(&self.island_ai.history)
+        };
+        if let Some((index, rx)) = &island.copying
+            && let Ok(ok) = rx.try_recv()
+        {
+            if ok {
+                island.copied = Some((*index, now));
+            } else {
+                island.notice = Some("Copy failed. Check wl-copy.".into());
+            }
             island.copying = None;
         }
-        let copied = island.copied.filter(|(_,at)| at.elapsed() < Duration::from_secs(2)).map(|(index,_)|index);
+        let copied = island
+            .copied
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .map(|(index, _)| index);
         let view = &mut island.view;
         view.width.step(w, dt, !island.closing);
         view.height.step(h, dt, !island.closing);
@@ -1085,11 +1257,19 @@ impl ShellApp {
         };
         let voice = &self.island_ai.voice;
         ease(&mut view.scroll, island.scroll, 24.);
-        ease(&mut view.thinking, f32::from(busy || voice.transcribing), 6.);
+        ease(
+            &mut view.thinking,
+            f32::from(busy || voice.transcribing),
+            6.,
+        );
         ease(&mut view.level, voice.level, 14.);
         ease(&mut view.mic, f32::from(voice.mic), 14.);
         ease(&mut view.sound, f32::from(!voice.muted), 14.);
-        for (value, button) in view.hover.iter_mut().zip([Button::History, Button::Mic, Button::Volume]) {
+        for (value, button) in
+            view.hover
+                .iter_mut()
+                .zip([Button::History, Button::Mic, Button::Volume])
+        {
             ease(value, f32::from(island.hover == Some(button)), 16.);
         }
         if voice.playing() {
@@ -1115,7 +1295,9 @@ impl ShellApp {
             island.pool = SlotPool::new(need * 2, &self.shm).ok();
         }
         let retry = Some(Duration::from_millis(100));
-        let Some(pool) = island.pool.as_mut() else { return retry };
+        let Some(pool) = island.pool.as_mut() else {
+            return retry;
+        };
         let Ok((buffer, bytes)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888)
         else {
             return retry;
@@ -1127,7 +1309,11 @@ impl ShellApp {
         let hint = if let Some(notice) = &island.notice {
             notice.as_str()
         } else if busy {
-            if island.question.is_empty() { "Thinking…" } else { &island.question }
+            if island.question.is_empty() {
+                "Thinking…"
+            } else {
+                &island.question
+            }
         } else if voice.transcribing {
             "Transcribing…"
         } else if voice.listening() {
@@ -1146,14 +1332,34 @@ impl ShellApp {
                 (_, true) => answer::Status::Busy,
                 _ => answer::Status::Ready,
             };
-            let label = if speaking { if voice.playing() { "Speaking" } else { "Loading" } }
-                else if !busy { "Reply ready" }
-                else if self.island_ai.speak_next { "Will speak" }
-                else if ["search", "find", "look up", "read http"].iter().any(|word| search.contains(word)) { "Searching" }
-                else { "Thinking" };
+            let label = if speaking {
+                if voice.playing() {
+                    "Speaking"
+                } else {
+                    "Loading"
+                }
+            } else if !busy {
+                "Reply ready"
+            } else if self.island_ai.speak_next {
+                "Will speak"
+            } else if ["search", "find", "look up", "read http"]
+                .iter()
+                .any(|word| search.contains(word))
+            {
+                "Searching"
+            } else {
+                "Thinking"
+            };
             answer::compact(&mut cv, &mut self.fonts, view, scale as f32, label, status);
-        } else if let Some((power,start)) = island.power {
-            draw_power(&mut cv, &mut self.fonts, view, power, start.elapsed(), scale as f32);
+        } else if let Some((power, start)) = island.power {
+            draw_power(
+                &mut cv,
+                &mut self.fonts,
+                view,
+                power,
+                start.elapsed(),
+                scale as f32,
+            );
         } else {
             let answer = island.wrapped.get_or_insert_default();
             let page = island.page;
@@ -1161,13 +1367,17 @@ impl ShellApp {
                 scroll: view.scroll,
                 top: page.top(),
                 copied,
-                hover: island.pointer.and_then(|at| answer.copy_at(view.scroll, page.top(), at)),
+                hover: island
+                    .pointer
+                    .and_then(|at| answer.copy_at(view.scroll, page.top(), at)),
             };
             let history = &self.island_ai.history;
             let earlier = history::State {
                 page,
                 scroll: view.scroll,
-                hover: island.pointer.and_then(|at| history::hit(page, history, view.scroll, at)),
+                hover: island
+                    .pointer
+                    .and_then(|at| history::hit(page, history, view.scroll, at)),
                 speaking: voice.subject(),
             };
             draw(
@@ -1175,7 +1385,8 @@ impl ShellApp {
                 &mut self.fonts,
                 view,
                 &island.input,
-                answer, state,
+                answer,
+                state,
                 (history, earlier),
                 island.focused,
                 &hint,
@@ -1221,9 +1432,15 @@ fn visible<'a>(fonts: &mut Fonts, input: &'a Input, px: u16, width: i32) -> (&'a
     }
     let mut end = input.text.len();
     while end > input.cursor && fonts.measure(px, &input.text[start..end]).0 > width {
-        end = input.text[..end].char_indices().next_back().map_or(0, |(i, _)| i);
+        end = input.text[..end]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
     }
-    (&input.text[start..end], fonts.measure(px, &input.text[start..input.cursor]).0)
+    (
+        &input.text[start..end],
+        fonts.measure(px, &input.text[start..input.cursor]).0,
+    )
 }
 
 fn shorten(fonts: &mut Fonts, text: &str, px: u16, width: i32) -> String {
@@ -1245,23 +1462,55 @@ fn smooth(from: f32, to: f32, value: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn draw_power(cv: &mut Canvas<'_>, fonts: &mut Fonts, view: &View, power: Power, elapsed: Duration, s: f32) {
+fn draw_power(
+    cv: &mut Canvas<'_>,
+    fonts: &mut Fonts,
+    view: &View,
+    power: Power,
+    elapsed: Duration,
+    s: f32,
+) {
     let h = view.height.value;
-    body(cv, WIDTH as f32 * s / 2., view.width.value * s, h * s, 25. * s);
-    if h < 114. || view.width.value < 485. { return; }
-    let at = |n: f32| (n*s).round() as i32;
+    body(
+        cv,
+        WIDTH as f32 * s / 2.,
+        view.width.value * s,
+        h * s,
+        25. * s,
+    );
+    if h < 114. || view.width.value < 485. {
+        return;
+    }
+    let at = |n: f32| (n * s).round() as i32;
     let mut text = |cv: &mut Canvas<'_>, x: f32, y: f32, size: f32, label: &str, color| {
         let px = at(size) as u16;
-        let left = at(x) - fonts.measure(px, label).0/2;
+        let left = at(x) - fonts.measure(px, label).0 / 2;
         fonts.draw(cv, left, at(y), px, color, label);
     };
-    let white = Color::rgba(255,255,255,255);
-    text(cv, 280., 30., 18., &format!("{} this computer?", power.label()), white);
+    let white = Color::rgba(255, 255, 255, 255);
+    text(
+        cv,
+        280.,
+        30.,
+        18.,
+        &format!("{} this computer?", power.label()),
+        white,
+    );
     let left = POWER_TIMEOUT.as_secs().saturating_sub(elapsed.as_secs());
-    text(cv, 280., 54., 14., &format!("Save your work first. Cancels in {left}s."), Color::rgba(185,185,194,255));
-    for (x, label, color) in [(58., "Cancel", Color::rgba(54,54,60,255)), (288., power.label(), Color::rgba(205,48,57,255))] {
-        cv.fill_rounded_rect(Rect::new(at(x), at(76.), at(214.), at(36.)), 18.*s, color);
-        text(cv, x+107., 99., 15., label, white);
+    text(
+        cv,
+        280.,
+        54.,
+        14.,
+        &format!("Save your work first. Cancels in {left}s."),
+        Color::rgba(185, 185, 194, 255),
+    );
+    for (x, label, color) in [
+        (58., "Cancel", Color::rgba(54, 54, 60, 255)),
+        (288., power.label(), Color::rgba(205, 48, 57, 255)),
+    ] {
+        cv.fill_rounded_rect(Rect::new(at(x), at(76.), at(214.), at(36.)), 18. * s, color);
+        text(cv, x + 107., 99., 15., label, white);
     }
 }
 
@@ -1294,7 +1543,15 @@ fn draw(
     let left = center - w * s / 2.;
     let edge = center + w * s / 2.;
     let middle = INPUT_HEIGHT * s / 2.;
-    blob(cv, left + 33. * s, middle, 13. * s * (0.4 + 0.6 * shown), shown, view, false);
+    blob(
+        cv,
+        left + 33. * s,
+        middle,
+        13. * s * (0.4 + 0.6 * shown),
+        shown,
+        view,
+        false,
+    );
 
     let fade = |alpha: f32| Color::rgba(255, 255, 255, (255. * alpha * shown) as u8);
     let px = (16. * s).round().clamp(8., 256.) as u16;
@@ -1314,7 +1571,9 @@ fn draw(
         fonts.draw(cv, x, baseline, px, fade(1.), text);
     }
     let target = caret as f32 / s;
-    let at = view.caret.map_or(target, |at| at + (target - at) * (1. - (-28. * dt).exp()));
+    let at = view
+        .caret
+        .map_or(target, |at| at + (target - at) * (1. - (-28. * dt).exp()));
     view.caret = Some(at);
     if focused {
         let blink = 0.55 + 0.45 * (view.phase * 4.5).cos();
@@ -1333,8 +1592,18 @@ fn draw(
 
     let icons = [
         (HISTORY, HISTORY_ICON, 0., view.hover[0]),
-        (MIC, if mic { MIC_ICON } else { MIC_OFF_ICON }, view.mic, view.hover[1]),
-        (VOLUME, if sound { VOLUME_ICON } else { MUTED_ICON }, 0., view.hover[2]),
+        (
+            MIC,
+            if mic { MIC_ICON } else { MIC_OFF_ICON },
+            view.mic,
+            view.hover[1],
+        ),
+        (
+            VOLUME,
+            if sound { VOLUME_ICON } else { MUTED_ICON },
+            0.,
+            view.hover[2],
+        ),
     ];
     for (i, (offset, icon, active, hover)) in icons.into_iter().enumerate() {
         let on = match i {
@@ -1365,9 +1634,29 @@ fn draw(
     }
 
     if earlier.page != Page::List {
-        answer::draw(cv, fonts, svgs, answer, state, left, h - state.top, shown, s);
+        answer::draw(
+            cv,
+            fonts,
+            svgs,
+            answer,
+            state,
+            left,
+            h - state.top,
+            shown,
+            s,
+        );
     }
-    history::draw(cv, fonts, svgs, history, earlier, left, h - INPUT_HEIGHT, shown, s);
+    history::draw(
+        cv,
+        fonts,
+        svgs,
+        history,
+        earlier,
+        left,
+        h - INPUT_HEIGHT,
+        shown,
+        s,
+    );
 }
 
 /// Flat against the top of the screen, with fractional edges so slow movement stays smooth.
@@ -1383,8 +1672,15 @@ fn body(cv: &mut Canvas<'_>, center: f32, w: f32, h: f32, r: f32) {
                 *span = (center - half, center + half);
             }
         }
-        let min = spans.iter().map(|s| s.0).filter(|x| *x > 0.).fold(center, f32::min);
-        let (x0, x1) = (min.floor().max(0.) as i32, (2. * center - min).ceil() as i32);
+        let min = spans
+            .iter()
+            .map(|s| s.0)
+            .filter(|x| *x > 0.)
+            .fold(center, f32::min);
+        let (x0, x1) = (
+            min.floor().max(0.) as i32,
+            (2. * center - min).ceil() as i32,
+        );
         for x in x0..x1.min(cv.w) {
             let cov: f32 = spans
                 .iter()
@@ -1402,12 +1698,18 @@ fn blob(cv: &mut Canvas<'_>, cx: f32, cy: f32, size: f32, alpha: f32, view: &Vie
     let size = size * (1. + 0.05 * (t * 2.3).sin() + 0.08 * view.energy);
     let reach = size * 1.9;
     let (cyan, violet, pink) = if ready {
-        (Color::rgb(126,255,196), Color::rgb(34,203,121), Color::rgb(9,148,94))
-    } else { (
-        Color::rgb(54, 214, 255),
-        Color::rgb(106, 92, 255),
-        Color::rgb(255, 79, 163),
-    ) };
+        (
+            Color::rgb(126, 255, 196),
+            Color::rgb(34, 203, 121),
+            Color::rgb(9, 148, 94),
+        )
+    } else {
+        (
+            Color::rgb(54, 214, 255),
+            Color::rgb(106, 92, 255),
+            Color::rgb(255, 79, 163),
+        )
+    };
     for y in (cy - reach).floor() as i32..=(cy + reach).ceil() as i32 {
         for x in (cx - reach).floor() as i32..=(cx + reach).ceil() as i32 {
             if x < 0 || y < 0 || x >= cv.w || y >= cv.h {
@@ -1458,7 +1760,10 @@ mod tests {
     fn springs_open_and_close_without_jumps() {
         for (from, to, bouncy) in [(120., 520., true), (520., 120., false)] {
             for dt in [1. / 144., 1. / 60., 0.05] {
-                let mut spring = Spring { value: from, velocity: 0. };
+                let mut spring = Spring {
+                    value: from,
+                    velocity: 0.,
+                };
                 let mut time = 0.;
                 while !spring.settled(to) {
                     spring.step(to, dt, bouncy);
@@ -1492,14 +1797,20 @@ mod tests {
         for text in ["open", "open fire", "Open Firefox."] {
             input.dictate(text);
         }
-        assert_eq!((input.text.as_str(), input.typed()), ("Open Firefox.", false));
+        assert_eq!(
+            (input.text.as_str(), input.typed()),
+            ("Open Firefox.", false)
+        );
         input.dictate("");
         assert!(input.text.is_empty());
 
         let mut input = typed("search for");
         input.dictate("rust");
         input.dictate("Rust traits");
-        assert_eq!((input.text.as_str(), input.typed()), ("search for Rust traits", true));
+        assert_eq!(
+            (input.text.as_str(), input.typed()),
+            ("search for Rust traits", true)
+        );
         // A second sentence is added behind the first one.
         input.heard = None;
         input.dictate("today");
@@ -1509,8 +1820,16 @@ mod tests {
     #[test]
     fn long_text_stays_inside_the_island() {
         let mut fonts = Fonts::new();
-        let text = format!("First words here.\n\n\n{} {}", "word ".repeat(60), "x".repeat(300));
-        let lines: Vec<_> = answer::layout(&mut fonts, &text, 430).rows.iter().map(answer::Row::text).collect();
+        let text = format!(
+            "First words here.\n\n\n{} {}",
+            "word ".repeat(60),
+            "x".repeat(300)
+        );
+        let lines: Vec<_> = answer::layout(&mut fonts, &text, 430)
+            .rows
+            .iter()
+            .map(answer::Row::text)
+            .collect();
         assert!(lines.iter().all(|l| fonts.measure(14, l).0 <= 430));
         assert_eq!(lines[0], "First words here.");
         assert!(lines.iter().all(|l| !l.is_empty()));
@@ -1537,9 +1856,15 @@ mod tests {
     fn buttons_have_their_own_targets() {
         let right = (WIDTH as f32 + OPEN_WIDTH) as f64 / 2.;
         let middle = INPUT_HEIGHT as f64 / 2.;
-        assert_eq!(button_at(right - HISTORY as f64, middle), Some(Button::History));
+        assert_eq!(
+            button_at(right - HISTORY as f64, middle),
+            Some(Button::History)
+        );
         assert_eq!(button_at(right - MIC as f64, middle), Some(Button::Mic));
-        assert_eq!(button_at(right - VOLUME as f64, middle), Some(Button::Volume));
+        assert_eq!(
+            button_at(right - VOLUME as f64, middle),
+            Some(Button::Volume)
+        );
         assert_eq!(button_at(right - INPUT_RIGHT as f64, middle), None);
         assert_eq!(button_at(right - MIC as f64, middle + 30.), None);
         let mut fonts = Fonts::new();
@@ -1551,27 +1876,100 @@ mod tests {
     #[test]
     fn draws_every_stage_of_opening() {
         let mut fonts = Fonts::new();
-        let answer = answer::layout(&mut fonts, "To build a Docker image from the `Dockerfile` in the current directory, run `docker build -t your-image-name .`. Replace `your-image-name` with your desired tag.", 432);
-        assert_eq!(answer.cards.iter().map(|c| c.code.as_str()).collect::<Vec<_>>(), ["docker build -t your-image-name ."]);
-        let formatted = answer::layout(&mut fonts, "**Key characteristics:**\n- **Memory safety** without garbage collection via ownership, borrowing, and lifetimes checked at compile time\n- **Zero-cost abstractions** compile to efficient machine code", 432);
-        let code = answer::layout(&mut fonts, "There is no single \"the docker command\", `docker` is the CLI entry point for dozens of subcommands.\n\n## Container Lifecycle\n```bash\n# Create & start a container (pulls image if missing)\ndocker run -d -p 8080:80 --name my-app nginx\n\n# List running containers\ndocker ps\n\n# Stop and remove\ndocker stop my-app\ndocker rm my-app\n```\n1. **Images** come from `docker pull nginx` or a build\n2. Logs: `docker logs -f my-app`\n\n```\ndocker system prune\n```", 472);
+        let answer = answer::layout(
+            &mut fonts,
+            "To build a Docker image from the `Dockerfile` in the current directory, run `docker build -t your-image-name .`. Replace `your-image-name` with your desired tag.",
+            432,
+        );
+        assert_eq!(
+            answer
+                .cards
+                .iter()
+                .map(|c| c.code.as_str())
+                .collect::<Vec<_>>(),
+            ["docker build -t your-image-name ."]
+        );
+        let formatted = answer::layout(
+            &mut fonts,
+            "**Key characteristics:**\n- **Memory safety** without garbage collection via ownership, borrowing, and lifetimes checked at compile time\n- **Zero-cost abstractions** compile to efficient machine code",
+            432,
+        );
+        let code = answer::layout(
+            &mut fonts,
+            "There is no single \"the docker command\", `docker` is the CLI entry point for dozens of subcommands.\n\n## Container Lifecycle\n```bash\n# Create & start a container (pulls image if missing)\ndocker run -d -p 8080:80 --name my-app nginx\n\n# List running containers\ndocker ps\n\n# Stop and remove\ndocker stop my-app\ndocker rm my-app\n```\n1. **Images** come from `docker pull nginx` or a build\n2. Logs: `docker logs -f my-app`\n\n```\ndocker system prune\n```",
+            472,
+        );
         let none = answer::Layout::default();
         let mut history = History::default();
-        history.add("What is a tiling window manager?", "It arranges windows side by side, so nothing overlaps.", false);
-        history.add("How do I list running containers?", "Use `docker ps`.", false);
-        let id = history.add("How many emails did I get today?", "You received 20 emails today. 20 unread, 0 important.", false);
+        history.add(
+            "What is a tiling window manager?",
+            "It arranges windows side by side, so nothing overlaps.",
+            false,
+        );
+        history.add(
+            "How do I list running containers?",
+            "Use `docker ps`.",
+            false,
+        );
+        let id = history.add(
+            "How many emails did I get today?",
+            "You received 20 emails today. 20 unread, 0 important.",
+            false,
+        );
         for (name, w, h, text, busy) in [
             ("1-rest", 120., 25., "", false),
             ("2-opening", 330., 46., "Ask Ferron anything…", false),
             ("3-open", 520., 58., "Listening…", false),
             ("4-thinking", 520., 58., "What is Rust?", true),
-            ("6-format", 520., INPUT_HEIGHT + formatted.view(), "Ask a follow-up…", false),
-            ("5-answer", 520., INPUT_HEIGHT + answer.view(), "Ask a follow-up…", false),
-            ("7-code", 520., INPUT_HEIGHT + code.view(), "Ask a follow-up…", false),
-            ("8-scrolled", 520., INPUT_HEIGHT + code.view(), "Ask a follow-up…", false),
-            ("a-history", 520., INPUT_HEIGHT + history::STRIP + history.view(), "Ask a follow-up…", false),
-            ("b-entry", 520., INPUT_HEIGHT + history::STRIP + formatted.view(), "Ask a follow-up…", false),
-            ("9-growing", 520., INPUT_HEIGHT + 150., "Ask a follow-up…", false),
+            (
+                "6-format",
+                520.,
+                INPUT_HEIGHT + formatted.view(),
+                "Ask a follow-up…",
+                false,
+            ),
+            (
+                "5-answer",
+                520.,
+                INPUT_HEIGHT + answer.view(),
+                "Ask a follow-up…",
+                false,
+            ),
+            (
+                "7-code",
+                520.,
+                INPUT_HEIGHT + code.view(),
+                "Ask a follow-up…",
+                false,
+            ),
+            (
+                "8-scrolled",
+                520.,
+                INPUT_HEIGHT + code.view(),
+                "Ask a follow-up…",
+                false,
+            ),
+            (
+                "a-history",
+                520.,
+                INPUT_HEIGHT + history::STRIP + history.view(),
+                "Ask a follow-up…",
+                false,
+            ),
+            (
+                "b-entry",
+                520.,
+                INPUT_HEIGHT + history::STRIP + formatted.view(),
+                "Ask a follow-up…",
+                false,
+            ),
+            (
+                "9-growing",
+                520.,
+                INPUT_HEIGHT + 150.,
+                "Ask a follow-up…",
+                false,
+            ),
         ] {
             let s = 2;
             let (pw, ph) = (WIDTH * s, HEIGHT * s);
@@ -1594,16 +1992,40 @@ mod tests {
                 "b-entry" => Page::Entry(id),
                 _ => Page::Answer,
             };
-            let earlier = history::State { page, scroll: 0., hover: Some(Hit::Open(id - 1)), speaking: Some(id) };
+            let earlier = history::State {
+                page,
+                scroll: 0.,
+                hover: Some(Hit::Open(id - 1)),
+                speaking: Some(id),
+            };
             let mut state = match name {
-                "7-code" => answer::State { hover: Some(0), ..Default::default() },
-                "8-scrolled" => answer::State { scroll: lines.hidden().min(125.), copied: Some(0), ..Default::default() },
+                "7-code" => answer::State {
+                    hover: Some(0),
+                    ..Default::default()
+                },
+                "8-scrolled" => answer::State {
+                    scroll: lines.hidden().min(125.),
+                    copied: Some(0),
+                    ..Default::default()
+                },
                 _ => Default::default(),
             };
             state.top = page.top();
-            draw(&mut Canvas::with_scale(&mut pixels, pw, ph, s as f32), &mut fonts, &mut view,
-                &Input::default(), lines, state, (&history, earlier), true, text, [mic, !busy], &mut SvgCache::default(),
-                s as f32, 0.016);
+            draw(
+                &mut Canvas::with_scale(&mut pixels, pw, ph, s as f32),
+                &mut fonts,
+                &mut view,
+                &Input::default(),
+                lines,
+                state,
+                (&history, earlier),
+                true,
+                text,
+                [mic, !busy],
+                &mut SvgCache::default(),
+                s as f32,
+                0.016,
+            );
             let alpha = |x: i32, y: i32| pixels[(y * pw + x) as usize] >> 24;
             let (left, bottom) = ((WIDTH - w as i32) / 2 * s, h as i32 * s);
             assert_eq!(alpha(left, 0), 255);
@@ -1618,7 +2040,8 @@ mod tests {
             if let Ok(dir) = std::env::var("FERRON_PANEL_PREVIEW") {
                 image::RgbImage::from_fn(pw as u32, ph as u32, |x, y| {
                     let [a, r, g, b] = pixels[(y * pw as u32 + x) as usize].to_be_bytes();
-                    let over = |c: u8, bg: u32| (c as u32 + bg * (255 - a as u32) / 255).min(255) as u8;
+                    let over =
+                        |c: u8, bg: u32| (c as u32 + bg * (255 - a as u32) / 255).min(255) as u8;
                     image::Rgb([over(r, 92), over(g, 120), over(b, 150)])
                 })
                 .save(std::path::Path::new(&dir).join(format!("{name}.png")))

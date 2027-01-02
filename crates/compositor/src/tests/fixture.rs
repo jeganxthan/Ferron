@@ -10,7 +10,7 @@ use smithay::output::Output;
 
 use super::client::{Client, ClientId};
 use super::server::Server;
-use crate::ferron::{NewClient, Ferron};
+use crate::ferron::{Ferron, NewClient};
 
 pub struct Fixture {
     pub event_loop: EventLoop<'static, State>,

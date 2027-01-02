@@ -32,8 +32,13 @@ pub(super) struct Pending {
 fn eat<'a>(text: &mut &'a str, words: &[&str]) -> bool {
     let trimmed = text.trim_start();
     let found = words.iter().find(|w| {
-        trimmed.get(..w.len()).is_some_and(|start| start.eq_ignore_ascii_case(w))
-            && trimmed[w.len()..].chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ':' | '.'))
+        trimmed
+            .get(..w.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(w))
+            && trimmed[w.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ':' | '.'))
     });
     if let Some(word) = found {
         *text = &trimmed[word.len()..];
@@ -44,7 +49,19 @@ fn eat<'a>(text: &mut &'a str, words: &[&str]) -> bool {
 /// The case of the text is kept, because commands need it.
 pub(super) fn parse(text: &str) -> Option<Ask> {
     let mut rest = text.trim();
-    while eat(&mut rest, &["please", "can you", "could you", "hey", "ferron", "ok", "okay", "now"]) {
+    while eat(
+        &mut rest,
+        &[
+            "please",
+            "can you",
+            "could you",
+            "hey",
+            "ferron",
+            "ok",
+            "okay",
+            "now",
+        ],
+    ) {
         rest = rest.trim_start_matches(',');
     }
     if !eat(&mut rest, &["open", "launch", "start", "go to"]) {
@@ -55,7 +72,12 @@ pub(super) fn parse(text: &str) -> Option<Ask> {
     let turned = [" in the terminal", " in a terminal", " in terminal"]
         .iter()
         .find_map(|p| Some((lower.find(p)?, p.len())))
-        .filter(|(at, _)| !lower[..*at].trim_start_matches([' ']).starts_with("terminal") && !lower[..*at].contains(" and "));
+        .filter(|(at, _)| {
+            !lower[..*at]
+                .trim_start_matches([' '])
+                .starts_with("terminal")
+                && !lower[..*at].contains(" and ")
+        });
     let (mut name, mut after) = ("", rest);
     if let Some((at, length)) = turned {
         name = rest[..at].trim();
@@ -74,7 +96,9 @@ pub(super) fn parse(text: &str) -> Option<Ask> {
     let verb = [" run", " execute", " type"]
         .iter()
         .filter_map(|v| {
-            let at = lower.find(&format!("{v} ")).or_else(|| lower.ends_with(v).then(|| lower.len() - v.len()))?;
+            let at = lower
+                .find(&format!("{v} "))
+                .or_else(|| lower.ends_with(v).then(|| lower.len() - v.len()))?;
             Some((at, v.len()))
         })
         .min();
@@ -84,22 +108,40 @@ pub(super) fn parse(text: &str) -> Option<Ask> {
             let mut command = &after[at + length..];
             eat(&mut command, &["this", "the", "a"]);
             eat(&mut command, &["command"]);
-            let command = command.trim_start_matches([':', ',', ' ']).trim().trim_matches(['"', '“', '”', '`']).trim();
+            let command = command
+                .trim_start_matches([':', ',', ' '])
+                .trim()
+                .trim_matches(['"', '“', '”', '`'])
+                .trim();
             // Speech models end a sentence with a dot. "cargo add ." and "ls .." keep theirs.
             let command = command
                 .strip_suffix('.')
                 .filter(|c| c.ends_with(|c: char| c.is_alphanumeric()))
                 .unwrap_or(command);
-            (&after[..at], if command.is_empty() { Run::Unknown } else { Run::Text(command.into()) })
+            (
+                &after[..at],
+                if command.is_empty() {
+                    Run::Unknown
+                } else {
+                    Run::Text(command.into())
+                },
+            )
         }
     };
     let mut place = place.trim().trim_end_matches([',', '.', '?', '!']).trim();
     for end in [" and then", " and", " then"] {
         place = place.strip_suffix(end).unwrap_or(place);
     }
-    let mut place = if matches!(place, "and" | "then" | "and then") { "" } else { place.trim_end_matches(',') };
+    let mut place = if matches!(place, "and" | "then" | "and then") {
+        ""
+    } else {
+        place.trim_end_matches(',')
+    };
     if turned.is_none() {
-        let said = eat(&mut place, &["in", "at", "on", "from", "inside", "to", "into"]);
+        let said = eat(
+            &mut place,
+            &["in", "at", "on", "from", "inside", "to", "into"],
+        );
         if !said && !place.trim().is_empty() {
             return None;
         }
@@ -107,7 +149,19 @@ pub(super) fn parse(text: &str) -> Option<Ask> {
     } else if !place.is_empty() {
         return None;
     }
-    while eat(&mut name, &["the", "my", "path", "folder", "directory", "dir", "location", "of"]) {}
+    while eat(
+        &mut name,
+        &[
+            "the",
+            "my",
+            "path",
+            "folder",
+            "directory",
+            "dir",
+            "location",
+            "of",
+        ],
+    ) {}
     let mut name = name.trim();
     for end in [" folder", " directory", " path", " dir"] {
         if name.to_ascii_lowercase().ends_with(end) {
@@ -119,30 +173,92 @@ pub(super) fn parse(text: &str) -> Option<Ask> {
     let words: Vec<String> = lower.split_whitespace().map(str::to_owned).collect();
     // Tabs, monitors and further steps belong to the other commands.
     if live::tab(&words).is_some()
-        || words.iter().any(|w| matches!(w.as_str(), "window" | "monitor" | "screen" | "display" | "tab" | "workspace"))
+        || words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "window" | "monitor" | "screen" | "display" | "tab" | "workspace"
+            )
+        })
         || lower.contains(" and ")
         || lower.contains(", ")
         || name.is_empty() && run == Run::Nothing
     {
         return None;
     }
-    Some(Ask { folder: (!name.is_empty()).then(|| name.to_owned()), run })
+    Some(Ask {
+        folder: (!name.is_empty()).then(|| name.to_owned()),
+        run,
+    })
 }
 
 /// Commands that change more than their own output, or that do several things.
 fn risky(command: &str) -> bool {
     command.contains([';', '|', '&', '>', '<', '$', '`', '(', '{', '\n'])
         || command.split_whitespace().any(|w| {
-            let w = w.rsplit('/').next().unwrap_or(w).trim_start_matches('-').to_ascii_lowercase();
+            let w = w
+                .rsplit('/')
+                .next()
+                .unwrap_or(w)
+                .trim_start_matches('-')
+                .to_ascii_lowercase();
             w.starts_with("mkfs")
                 || matches!(
                     w.as_str(),
-                    "rm" | "rmdir" | "unlink" | "sudo" | "su" | "doas" | "pkexec" | "run0" | "dd" | "shred" | "wipefs" | "fdisk"
-                        | "parted" | "truncate" | "chmod" | "chown" | "mv" | "kill" | "killall" | "pkill" | "shutdown"
-                        | "reboot" | "poweroff" | "halt" | "systemctl" | "dnf" | "apt" | "rpm" | "flatpak" | "curl"
-                        | "wget" | "eval" | "exec" | "bash" | "sh" | "zsh" | "xargs" | "env" | "force" | "f" | "hard" | "reset" | "clean"
-                        | "push" | "delete" | "remove" | "uninstall" | "prune" | "drop" | "destroy" | "publish"
-                        | "restore" | "checkout" | "stash" | "c" | "e"
+                    "rm" | "rmdir"
+                        | "unlink"
+                        | "sudo"
+                        | "su"
+                        | "doas"
+                        | "pkexec"
+                        | "run0"
+                        | "dd"
+                        | "shred"
+                        | "wipefs"
+                        | "fdisk"
+                        | "parted"
+                        | "truncate"
+                        | "chmod"
+                        | "chown"
+                        | "mv"
+                        | "kill"
+                        | "killall"
+                        | "pkill"
+                        | "shutdown"
+                        | "reboot"
+                        | "poweroff"
+                        | "halt"
+                        | "systemctl"
+                        | "dnf"
+                        | "apt"
+                        | "rpm"
+                        | "flatpak"
+                        | "curl"
+                        | "wget"
+                        | "eval"
+                        | "exec"
+                        | "bash"
+                        | "sh"
+                        | "zsh"
+                        | "xargs"
+                        | "env"
+                        | "force"
+                        | "f"
+                        | "hard"
+                        | "reset"
+                        | "clean"
+                        | "push"
+                        | "delete"
+                        | "remove"
+                        | "uninstall"
+                        | "prune"
+                        | "drop"
+                        | "destroy"
+                        | "publish"
+                        | "restore"
+                        | "checkout"
+                        | "stash"
+                        | "c"
+                        | "e"
                 )
         })
 }
@@ -159,7 +275,10 @@ fn short(folder: &Path) -> String {
 /// "The docs folder" is "docs".
 fn bare(name: &str) -> &str {
     let mut name = name.trim();
-    while eat(&mut name, &["the", "my", "path", "folder", "directory", "of"]) {}
+    while eat(
+        &mut name,
+        &["the", "my", "path", "folder", "directory", "of"],
+    ) {}
     let mut name = name.trim();
     for end in [" folder", " directory", " path"] {
         if name.to_ascii_lowercase().ends_with(end) {
@@ -178,10 +297,13 @@ pub(super) struct FolderChoice {
 fn choices(paths: &[PathBuf]) -> String {
     let mut reply = String::from("Which folder should I use? Reply with its number or path.");
     for (i, path) in paths.iter().take(10).enumerate() {
-        reply.push_str(&format!("\n{}. {}", i+1, short(path)));
+        reply.push_str(&format!("\n{}. {}", i + 1, short(path)));
     }
     if paths.len() > 10 {
-        reply.push_str(&format!("\n{} more matches. Give the full path to narrow it down.", paths.len()-10));
+        reply.push_str(&format!(
+            "\n{} more matches. Give the full path to narrow it down.",
+            paths.len() - 10
+        ));
     }
     reply
 }
@@ -212,13 +334,23 @@ impl Chat {
             && choice.at.elapsed() < Duration::from_secs(120)
         {
             let input = text.trim();
-            if matches!(input.to_ascii_lowercase().trim_end_matches(['.', '!']), "cancel" | "stop" | "no" | "never mind") {
+            if matches!(
+                input.to_ascii_lowercase().trim_end_matches(['.', '!']),
+                "cancel" | "stop" | "no" | "never mind"
+            ) {
                 return Some(Ok("Cancelled. Nothing ran.".into()));
             }
             let number = selection(input);
-            let selected = number.and_then(|n| n.checked_sub(1)).filter(|&i| i < 10)
+            let selected = number
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&i| i < 10)
                 .and_then(|i| choice.paths.get(i))
-                .or_else(|| choice.paths.iter().find(|p| p.as_path() == Path::new(input) || short(p) == input));
+                .or_else(|| {
+                    choice
+                        .paths
+                        .iter()
+                        .find(|p| p.as_path() == Path::new(input) || short(p) == input)
+                });
             if let Some(folder) = selected {
                 return self.launch_in(d, folder.clone(), choice.run);
             }
@@ -237,7 +369,10 @@ impl Chat {
                 return Some(Ok("Cancelled. Nothing ran.".into()));
             }
             if let Some(command) = &wait.command {
-                if matches!(plain, "yes" | "confirm" | "run it" | "yes run it" | "yes please") {
+                if matches!(
+                    plain,
+                    "yes" | "confirm" | "run it" | "yes run it" | "yes please"
+                ) {
                     return Some(self.start_terminal(d, &wait.folder, Some(command)));
                 }
             } else {
@@ -267,13 +402,22 @@ impl Chat {
         };
         if paths.len() > 1 {
             let prompt = choices(&paths);
-            self.pending_folder = Some(FolderChoice { paths, run: ask.run, at: Instant::now() });
+            self.pending_folder = Some(FolderChoice {
+                paths,
+                run: ask.run,
+                at: Instant::now(),
+            });
             return Some(Ok(prompt));
         }
         self.launch_in(d, paths.pop()?, ask.run)
     }
 
-    fn launch_in(&mut self, d: &mut impl Desktop, folder: PathBuf, run: Run) -> Option<Result<String>> {
+    fn launch_in(
+        &mut self,
+        d: &mut impl Desktop,
+        folder: PathBuf,
+        run: Run,
+    ) -> Option<Result<String>> {
         let command = match run {
             Run::Nothing => return Some(self.start_terminal(d, &folder, None)),
             Run::Text(command) if !risky(&command) => {
@@ -286,7 +430,11 @@ impl Chat {
             Some(command) => confirm(command, &folder),
             None => format!("Which command should I run in {}?", short(&folder)),
         };
-        self.pending_run = Some(Pending { folder, command, at: Instant::now() });
+        self.pending_run = Some(Pending {
+            folder,
+            command,
+            at: Instant::now(),
+        });
         Some(Ok(question))
     }
 
@@ -295,25 +443,47 @@ impl Chat {
         let paths = self.folder_candidates(d, name)?;
         match paths.as_slice() {
             [one] => Ok(one.clone()),
-            _ => Err(format!("Several folders match. Repeat the request with a full path.\n{}", choices(&paths))),
+            _ => Err(format!(
+                "Several folders match. Repeat the request with a full path.\n{}",
+                choices(&paths)
+            )),
         }
     }
 
     fn folder_candidates(&self, d: &mut impl Desktop, name: Option<&str>) -> Result<Vec<PathBuf>> {
-        let home = || std::env::var_os("HOME").map(PathBuf::from).ok_or("No home folder.");
-        let Some(name) = name else { return Ok(vec![home()?]) };
+        let home = || {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or("No home folder.")
+        };
+        let Some(name) = name else {
+            return Ok(vec![home()?]);
+        };
         let lower = name.to_lowercase();
-        if matches!(lower.as_str(), "there" | "here" | "it" | "same" | "the same" | "that" | "same place") {
-            return self.last_folder.clone().map(|p| vec![p]).ok_or_else(|| "Which folder? Please say its name.".into());
+        if matches!(
+            lower.as_str(),
+            "there" | "here" | "it" | "same" | "the same" | "that" | "same place"
+        ) {
+            return self
+                .last_folder
+                .clone()
+                .map(|p| vec![p])
+                .ok_or_else(|| "Which folder? Please say its name.".into());
         }
         if matches!(lower.as_str(), "home" | "~") {
             return Ok(vec![home()?]);
         }
         if name.contains('/') {
             let paths = d.folders(name, None);
-            return if paths.is_empty() { Err(format!("I couldn't find the folder “{name}”.")) } else { Ok(paths) };
+            return if paths.is_empty() {
+                Err(format!("I couldn't find the folder “{name}”."))
+            } else {
+                Ok(paths)
+            };
         }
-        let project = lower.strip_suffix(" project").or_else(|| lower.strip_prefix("project "));
+        let project = lower
+            .strip_suffix(" project")
+            .or_else(|| lower.strip_prefix("project "));
         if let Some(name) = project.or((lower == "project").then_some("")) {
             return super::plan::find_project(d.projects(), name).map(|p| vec![p.path]);
         }
@@ -322,16 +492,24 @@ impl Chat {
         let nested = [" inside ", " within ", " under ", " in ", " of ", " from "]
             .iter()
             .find_map(|p| lower.find(p).map(|at| (&name[..at], &name[at + p.len()..])));
-        if found.is_empty() && lower.len() == name.len() && let Some((child, parent)) = nested {
+        if found.is_empty()
+            && lower.len() == name.len()
+            && let Some((child, parent)) = nested
+        {
             let parent = self.folder(d, Some(bare(parent)))?;
             let child = bare(child);
             found = d.folders(child, Some(&parent));
             if found.is_empty() {
-                return Err(format!("I couldn't find a folder named “{child}” in {}.", short(&parent)));
+                return Err(format!(
+                    "I couldn't find a folder named “{child}” in {}.",
+                    short(&parent)
+                ));
             }
         }
         if found.is_empty() {
-            return Err(format!("I couldn't find a folder named “{name}” in your home folder."));
+            return Err(format!(
+                "I couldn't find a folder named “{name}” in your home folder."
+            ));
         }
         Ok(found)
     }
@@ -344,7 +522,11 @@ impl Chat {
     ) -> Result<String> {
         let apps = d.apps()?;
         let app = live::find(&apps, &["terminal".into()])
-            .or_else(|| live::kind(&apps, &["terminalemulator".into()]).into_iter().next())
+            .or_else(|| {
+                live::kind(&apps, &["terminalemulator".into()])
+                    .into_iter()
+                    .next()
+            })
             .ok_or("I couldn't find a terminal app.")?;
         let started = Started {
             key: app.id.clone(),
@@ -376,20 +558,50 @@ mod tests {
 
     #[test]
     fn reads_the_folder_and_the_command() {
-        let ask = |folder: Option<&str>, run: Run| Some(Ask { folder: folder.map(Into::into), run });
+        let ask = |folder: Option<&str>, run: Run| {
+            Some(Ask {
+                folder: folder.map(Into::into),
+                run,
+            })
+        };
         let text = |s: &str| Run::Text(s.into());
-        assert_eq!(parse("open terminal in path jsip and run this command"), ask(Some("jsip"), Run::Unknown));
-        assert_eq!(parse("Open a terminal in the JSIP folder, and run npm start."), ask(Some("JSIP"), text("npm start")));
-        assert_eq!(parse("open terminal in jsip and run this command: cargo run --bin MyApp"), ask(Some("jsip"), text("cargo run --bin MyApp")));
-        assert_eq!(parse("open terminal at ~/Desktop/jsip then run `ls ..`"), ask(Some("~/Desktop/jsip"), text("ls ..")));
-        assert_eq!(parse("please open jsip mobile in the terminal"), ask(Some("jsip mobile"), Run::Nothing));
+        assert_eq!(
+            parse("open terminal in path jsip and run this command"),
+            ask(Some("jsip"), Run::Unknown)
+        );
+        assert_eq!(
+            parse("Open a terminal in the JSIP folder, and run npm start."),
+            ask(Some("JSIP"), text("npm start"))
+        );
+        assert_eq!(
+            parse("open terminal in jsip and run this command: cargo run --bin MyApp"),
+            ask(Some("jsip"), text("cargo run --bin MyApp"))
+        );
+        assert_eq!(
+            parse("open terminal at ~/Desktop/jsip then run `ls ..`"),
+            ask(Some("~/Desktop/jsip"), text("ls .."))
+        );
+        assert_eq!(
+            parse("please open jsip mobile in the terminal"),
+            ask(Some("jsip mobile"), Run::Nothing)
+        );
         assert_eq!(parse("open terminal and run htop"), ask(None, text("htop")));
         assert_eq!(parse("open terminal there"), None);
-        assert_eq!(parse("open terminal in there"), ask(Some("there"), Run::Nothing));
+        assert_eq!(
+            parse("open terminal in there"),
+            ask(Some("there"), Run::Nothing)
+        );
         for text in [
-            "open terminal", "open a new terminal", "open terminal in tab 2", "open terminal on the second screen",
-            "open terminal in a new window", "open terminal in jsip and split with firefox", "close terminal",
-            "how do I open terminal in jsip", "open terminator in jsip", "open firefox",
+            "open terminal",
+            "open a new terminal",
+            "open terminal in tab 2",
+            "open terminal on the second screen",
+            "open terminal in a new window",
+            "open terminal in jsip and split with firefox",
+            "close terminal",
+            "how do I open terminal in jsip",
+            "open terminator in jsip",
+            "open firefox",
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
@@ -397,10 +609,26 @@ mod tests {
 
     #[test]
     fn risky_commands_need_a_yes() {
-        for c in ["rm -rf .", "sudo dnf update", "git push -f", "ls; reboot", "echo a > b", "/bin/rm x", "git reset --hard", "find . -delete", "bash -c ls"] {
+        for c in [
+            "rm -rf .",
+            "sudo dnf update",
+            "git push -f",
+            "ls; reboot",
+            "echo a > b",
+            "/bin/rm x",
+            "git reset --hard",
+            "find . -delete",
+            "bash -c ls",
+        ] {
             assert!(risky(c), "{c}");
         }
-        for c in ["npm start", "cargo run --release", "git status", "ls -la", "python3 main.py"] {
+        for c in [
+            "npm start",
+            "cargo run --release",
+            "git status",
+            "ls -la",
+            "python3 main.py",
+        ] {
             assert!(!risky(c), "{c}");
         }
     }
