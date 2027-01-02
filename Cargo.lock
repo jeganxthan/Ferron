@@ -1680,6 +1680,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferron-fm"
+version = "0.1.0"
+dependencies = [
+ "ferron-themes",
+ "ferron-ui",
+ "libc",
+ "smithay-client-toolkit 0.20.0",
+ "toml 0.8.23",
+ "wayland-client",
+]
+
+[[package]]
 name = "ferron-ipc"
 version = "26.4.0"
 dependencies = [

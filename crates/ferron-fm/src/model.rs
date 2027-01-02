@@ -1,0 +1,505 @@
+//! What the window shows, with no Wayland or drawing in it.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub struct Entry {
+    pub name: OsString,
+    pub label: String,
+    key: String,
+    pub is_dir: bool,
+}
+
+/// A folder to be read away from the UI thread.
+pub struct Request {
+    pub id: u64,
+    pub dir: PathBuf,
+}
+
+enum Step {
+    Open,
+    Back,
+    Forward,
+    Reload,
+}
+
+struct Pending {
+    id: u64,
+    dir: PathBuf,
+    step: Step,
+    select: Option<OsString>,
+}
+
+/// Lists a folder without a stat per file: the type comes with the directory
+/// entry, and only symlinks are followed to see whether they lead to a folder.
+pub fn read_entries(dir: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(dir)? {
+        let Ok(item) = item else { continue };
+        let is_dir = match item.file_type() {
+            Ok(t) if t.is_symlink() => item.path().is_dir(),
+            Ok(t) => t.is_dir(),
+            Err(_) => false,
+        };
+        let name = item.file_name();
+        let label = name.to_string_lossy().into_owned();
+        let key = label.to_lowercase();
+        entries.push(Entry { name, label, key, is_dir });
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.key.cmp(&b.key)));
+    Ok(entries)
+}
+
+/// Lower is better: prefix, then substring, then letters in order.
+fn rank(key: &str, query: &str) -> Option<u8> {
+    if key.starts_with(query) {
+        Some(0)
+    } else if key.contains(query) {
+        Some(1)
+    } else {
+        let mut rest = key.chars();
+        query.chars().all(|q| rest.any(|k| k == q)).then_some(2)
+    }
+}
+
+struct Place {
+    dir: PathBuf,
+    selected: Option<OsString>,
+}
+
+pub struct Browser {
+    pub dir: PathBuf,
+    pub query: String,
+    pub selected: usize,
+    pub show_hidden: bool,
+    pub error: Option<String>,
+    entries: Vec<Entry>,
+    visible: Vec<usize>,
+    back: Vec<Place>,
+    forward: Vec<Place>,
+    pending: Option<Pending>,
+    request: Option<Request>,
+    last_id: u64,
+}
+
+impl Browser {
+    pub fn new(dir: PathBuf) -> Self {
+        let mut browser = Self {
+            dir: dir.clone(),
+            query: String::new(),
+            selected: 0,
+            show_hidden: false,
+            error: None,
+            entries: Vec::new(),
+            visible: Vec::new(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            pending: None,
+            request: None,
+            last_id: 0,
+        };
+        browser.ask(dir, Step::Reload, None);
+        browser
+    }
+
+    pub fn len(&self) -> usize {
+        self.visible.len()
+    }
+
+    pub fn row(&self, index: usize) -> Option<&Entry> {
+        self.visible.get(index).map(|&i| &self.entries[i])
+    }
+
+    /// Nothing while another folder is on its way, so that no action lands on
+    /// a row from the folder being left.
+    pub fn selected_path(&self) -> Option<PathBuf> {
+        if self.loading() {
+            return None;
+        }
+        self.row(self.selected).map(|e| self.dir.join(&e.name))
+    }
+
+    pub fn loading(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| !matches!(p.step, Step::Reload))
+    }
+
+    /// The folder to read next, once.
+    pub fn take_request(&mut self) -> Option<Request> {
+        self.request.take()
+    }
+
+    fn selected_name(&self) -> Option<OsString> {
+        self.row(self.selected).map(|e| e.name.clone())
+    }
+
+    fn ask(&mut self, dir: PathBuf, step: Step, select: Option<OsString>) {
+        self.last_id += 1;
+        // Cleared now: what is typed while loading belongs to the new folder.
+        if !matches!(step, Step::Reload) {
+            self.query.clear();
+        }
+        self.error = None;
+        self.request = Some(Request { id: self.last_id, dir: dir.clone() });
+        self.pending = Some(Pending { id: self.last_id, dir, step, select });
+    }
+
+    fn select_name(&mut self, name: &OsString) {
+        if let Some(i) = self.visible.iter().position(|&i| &self.entries[i].name == name) {
+            self.selected = i;
+        }
+    }
+
+    /// Takes a finished read. Returns true if a different folder is now shown.
+    /// Replies that a later request has replaced are ignored, and on failure
+    /// the current folder and history stay as they are.
+    pub fn loaded(&mut self, id: u64, result: io::Result<Vec<Entry>>) -> bool {
+        let Some(pending) = self.pending.take_if(|p| p.id == id) else { return false };
+        let entries = match result {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", pending.dir.display()));
+                return false;
+            }
+        };
+        let from = Place { dir: self.dir.clone(), selected: self.selected_name() };
+        let keep = self.selected;
+        match pending.step {
+            Step::Open if self.dir != pending.dir => {
+                self.back.push(from);
+                self.forward.clear();
+            }
+            Step::Back => {
+                self.back.pop();
+                self.forward.push(from);
+            }
+            Step::Forward => {
+                self.forward.pop();
+                self.back.push(from);
+            }
+            _ => {}
+        }
+        let changed = self.dir != pending.dir;
+        self.dir = pending.dir;
+        self.entries = entries;
+        self.refilter();
+        if matches!(pending.step, Step::Reload) {
+            // Stay near a row that has gone, such as one just trashed.
+            self.selected = keep.min(self.visible.len().saturating_sub(1));
+        }
+        if let Some(name) = pending.select {
+            self.select_name(&name);
+        }
+        changed
+    }
+
+    pub fn open_dir(&mut self, dir: PathBuf) {
+        self.ask(dir, Step::Open, None);
+    }
+
+    pub fn go_back(&mut self) {
+        let Some(place) = self.back.last() else { return };
+        let (dir, selected) = (place.dir.clone(), place.selected.clone());
+        self.ask(dir, Step::Back, selected);
+    }
+
+    pub fn go_forward(&mut self) {
+        let Some(place) = self.forward.last() else { return };
+        let (dir, selected) = (place.dir.clone(), place.selected.clone());
+        self.ask(dir, Step::Forward, selected);
+    }
+
+    pub fn go_parent(&mut self) {
+        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else { return };
+        let child = self.dir.file_name().map(ToOwned::to_owned);
+        self.ask(parent, Step::Open, child);
+    }
+
+    /// Reads the shown folder again, then selects `select` or the current row.
+    pub fn reload(&mut self, select: Option<OsString>) {
+        // A folder already on its way will be fresh, and must not be replaced.
+        if self.loading() {
+            return;
+        }
+        let select = select.or_else(|| self.selected_name());
+        self.ask(self.dir.clone(), Step::Reload, select);
+    }
+
+    pub fn push_query(&mut self, text: &str) {
+        self.query.extend(text.chars().filter(|c| !c.is_control()));
+        self.refilter();
+    }
+
+    pub fn pop_query(&mut self) {
+        self.query.pop();
+        self.refilter();
+    }
+
+    pub fn clear_query(&mut self) {
+        self.query.clear();
+        self.refilter();
+    }
+
+    pub fn toggle_hidden(&mut self) {
+        self.show_hidden = !self.show_hidden;
+        self.refilter();
+    }
+
+    pub fn move_selection(&mut self, by: isize) {
+        let last = self.visible.len().saturating_sub(1);
+        self.selected = self.selected.saturating_add_signed(by).min(last);
+    }
+
+    fn refilter(&mut self) {
+        let query = self.query.to_lowercase();
+        // A leading dot asks for hidden files.
+        let hidden = self.show_hidden || query.starts_with('.');
+        let mut found: Vec<(u8, usize)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| hidden || !e.key.starts_with('.'))
+            .filter_map(|(i, e)| rank(&e.key, &query).map(|r| (r, i)))
+            .collect();
+        // Stable, so folders stay first within a rank.
+        found.sort_by_key(|&(r, _)| r);
+        self.visible = found.into_iter().map(|(_, i)| i).collect();
+        self.selected = 0;
+    }
+}
+
+/// A one-line editor. The caret starts before the extension.
+pub struct TextField {
+    pub text: String,
+    pub caret: usize,
+}
+
+impl TextField {
+    pub fn for_name(name: &str, is_dir: bool) -> Self {
+        let dot = name.rfind('.').filter(|&i| i > 0 && !is_dir);
+        Self { text: name.to_owned(), caret: dot.unwrap_or(name.len()) }
+    }
+
+    fn before(&self) -> usize {
+        self.text[..self.caret].chars().next_back().map_or(0, char::len_utf8)
+    }
+
+    fn after(&self) -> usize {
+        self.text[self.caret..].chars().next().map_or(0, char::len_utf8)
+    }
+
+    pub fn insert(&mut self, text: &str) {
+        for c in text.chars().filter(|c| !c.is_control()) {
+            self.text.insert(self.caret, c);
+            self.caret += c.len_utf8();
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.caret > 0 {
+            self.caret -= self.before();
+            self.text.remove(self.caret);
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.caret < self.text.len() {
+            self.text.remove(self.caret);
+        }
+    }
+
+    pub fn left(&mut self) {
+        self.caret -= self.before();
+    }
+
+    pub fn right(&mut self) {
+        self.caret += self.after();
+    }
+
+    pub fn home(&mut self) {
+        self.caret = 0;
+    }
+
+    pub fn end(&mut self) {
+        self.caret = self.text.len();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Swipe {
+    Back,
+    Forward,
+}
+
+/// Turns two-finger scroll deltas into at most one navigation per gesture.
+#[derive(Default)]
+pub struct SwipeTracker {
+    x: f64,
+    y: f64,
+    fired: bool,
+    last_ms: u32,
+}
+
+const SWIPE_DISTANCE: f64 = 80.0;
+const GESTURE_GAP_MS: u32 = 200;
+
+impl SwipeTracker {
+    /// Negative `dx` is a scroll to the left, which browsers treat as "back".
+    pub fn feed(&mut self, time_ms: u32, dx: f64, dy: f64, stop: bool) -> Option<Swipe> {
+        if time_ms.wrapping_sub(self.last_ms) > GESTURE_GAP_MS {
+            self.reset();
+        }
+        self.last_ms = time_ms;
+        self.x += dx;
+        self.y += dy;
+        let mut swipe = None;
+        if !self.fired && self.x.abs() >= SWIPE_DISTANCE && self.x.abs() > 2.0 * self.y.abs() {
+            self.fired = true;
+            swipe = Some(if self.x < 0.0 { Swipe::Back } else { Swipe::Forward });
+        }
+        if stop {
+            self.reset();
+        }
+        swipe
+    }
+
+    fn reset(&mut self) {
+        self.x = 0.0;
+        self.y = 0.0;
+        self.fired = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("ferron-fm-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("music")).unwrap();
+            fs::create_dir_all(root.join("src")).unwrap();
+            for name in ["Makefile", "notes.txt", ".secret", "src/main.rs"] {
+                fs::write(root.join(name), "").unwrap();
+            }
+            Self(root)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn settle(b: &mut Browser) {
+        if let Some(r) = b.take_request() {
+            b.loaded(r.id, read_entries(&r.dir));
+        }
+    }
+
+    fn open(dir: &Path) -> Browser {
+        let mut b = Browser::new(dir.to_path_buf());
+        settle(&mut b);
+        b
+    }
+
+    fn names(b: &Browser) -> Vec<&str> {
+        (0..b.len()).map(|i| b.row(i).unwrap().label.as_str()).collect()
+    }
+
+    #[test]
+    fn lists_folders_first_and_hides_dotfiles() {
+        let tree = Tree::new("list");
+        let mut b = open(&tree.0);
+        assert_eq!(names(&b), ["music", "src", "Makefile", "notes.txt"]);
+        b.push_query(".sec");
+        assert_eq!(names(&b), [".secret"]);
+    }
+
+    #[test]
+    fn typing_filters_with_prefix_matches_first() {
+        let tree = Tree::new("filter");
+        let mut b = open(&tree.0);
+        b.push_query("m");
+        assert_eq!(names(&b), ["music", "Makefile"]);
+        b.push_query("k");
+        assert_eq!(names(&b), ["Makefile"]);
+        b.clear_query();
+        assert_eq!(b.len(), 4);
+    }
+
+    #[test]
+    fn back_restores_the_selection_and_forward_returns() {
+        let tree = Tree::new("history");
+        let mut b = open(&tree.0);
+        b.move_selection(1);
+        b.open_dir(b.selected_path().unwrap());
+        settle(&mut b);
+        assert_eq!(names(&b), ["main.rs"]);
+        b.go_back();
+        settle(&mut b);
+        assert_eq!((b.dir.as_path(), b.selected), (tree.0.as_path(), 1));
+        b.go_forward();
+        settle(&mut b);
+        assert_eq!(b.dir, tree.0.join("src"));
+        b.go_parent();
+        settle(&mut b);
+        assert_eq!(b.row(b.selected).unwrap().label, "src");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_leaves_the_view_alone() {
+        let tree = Tree::new("error");
+        let mut b = open(&tree.0);
+        b.open_dir(tree.0.join("missing"));
+        settle(&mut b);
+        assert_eq!(b.dir, tree.0);
+        assert!(b.error.is_some());
+        assert_eq!(b.len(), 4);
+    }
+
+    #[test]
+    fn a_late_reply_is_ignored_and_typing_while_loading_is_kept() {
+        let tree = Tree::new("late");
+        let mut b = open(&tree.0);
+        b.open_dir(tree.0.join("music"));
+        let old = b.take_request().unwrap();
+        assert_eq!(b.selected_path(), None);
+        b.open_dir(tree.0.join("src"));
+        b.push_query("ma");
+        assert!(!b.loaded(old.id, read_entries(&old.dir)));
+        settle(&mut b);
+        assert_eq!((b.dir.clone(), names(&b)), (tree.0.join("src"), vec!["main.rs"]));
+    }
+
+    #[test]
+    fn renaming_starts_before_the_extension() {
+        let mut f = TextField::for_name("héllo.txt", false);
+        f.backspace();
+        f.insert("p");
+        assert_eq!(f.text, "héllp.txt");
+        assert_eq!(TextField::for_name(".bashrc", false).caret, 7);
+        assert_eq!(TextField::for_name("a.b", true).caret, 3);
+    }
+
+    #[test]
+    fn one_swipe_navigates_once() {
+        let mut s = SwipeTracker::default();
+        assert_eq!(s.feed(1000, -50.0, 2.0, false), None);
+        assert_eq!(s.feed(1010, -50.0, 2.0, false), Some(Swipe::Back));
+        assert_eq!(s.feed(1020, -200.0, 0.0, false), None);
+        assert_eq!(s.feed(1030, 0.0, 0.0, true), None);
+        assert_eq!(s.feed(1040, 90.0, 0.0, false), Some(Swipe::Forward));
+    }
+
+    #[test]
+    fn a_mostly_vertical_scroll_is_not_a_swipe() {
+        let mut s = SwipeTracker::default();
+        assert_eq!(s.feed(1000, -90.0, 300.0, false), None);
+    }
+}

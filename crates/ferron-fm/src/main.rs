@@ -1,0 +1,876 @@
+//! Ferron file manager: CPU-rendered, and it gives its frame buffers back when idle.
+
+mod model;
+mod ops;
+mod theme;
+mod view;
+
+use std::io;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ferron_ui::font::Fonts;
+use ferron_ui::gfx::Canvas;
+use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
+use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
+use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::xdg::XdgShell;
+use smithay_client_toolkit::shell::xdg::window::{
+    Window, WindowConfigure, WindowDecorations, WindowHandler,
+};
+use smithay_client_toolkit::shm::slot::SlotPool;
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use smithay_client_toolkit::{
+    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window, registry_handlers,
+};
+use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
+use wayland_client::{Connection, QueueHandle};
+
+use model::{Browser, Entry, Request, Swipe, SwipeTracker, TextField};
+use theme::Palette;
+
+/// How long after the last frame the buffers are freed.
+const IDLE_RELEASE: Duration = Duration::from_secs(1);
+const DOUBLE_CLICK_MS: u32 = 400;
+const WHEEL_ROWS: f64 = 3.0;
+
+// Linux input button codes.
+const BTN_LEFT: u32 = 0x110;
+const BTN_SIDE: u32 = 0x113;
+const BTN_EXTRA: u32 = 0x114;
+const BTN_FORWARD: u32 = 0x115;
+const BTN_BACK: u32 = 0x116;
+
+/// What the worker threads send back.
+enum Message {
+    Loaded(u64, io::Result<Vec<Entry>>),
+    Progress(u64),
+    Done(Result<Done, String>),
+}
+
+struct Done {
+    /// The row to select afterwards.
+    select: Option<PathBuf>,
+    /// A cut item has moved, so it cannot be pasted again.
+    moved: bool,
+}
+
+/// The one file operation allowed to run at a time.
+struct Running {
+    label: String,
+    copied: u64,
+    cancel: Arc<AtomicBool>,
+    inhibitor: Option<Child>,
+}
+
+struct Clip {
+    path: PathBuf,
+    cut: bool,
+}
+
+/// Keeps the session from idling while a long operation runs. logind drops the
+/// hold when `cat` sees its input close, so it cannot outlive this process.
+fn inhibit_idle() -> Option<Child> {
+    Command::new("systemd-inhibit")
+        .args(["--what=idle", "--mode=block", "--who=ferron-fm", "--why=Copying files", "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+struct App {
+    registry: RegistryState,
+    seats: SeatState,
+    outputs: OutputState,
+    shm: Shm,
+    window: Window,
+    loop_handle: LoopHandle<'static, App>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+
+    pool: Option<SlotPool>,
+    fonts: Fonts,
+    width: u32,
+    height: u32,
+    scale: i32,
+    configured: bool,
+    dirty: bool,
+    frame_pending: bool,
+    last_draw: Instant,
+    exit: bool,
+    close_warned: bool,
+    closing: bool,
+
+    browser: Browser,
+    modifiers: Modifiers,
+    /// First row on screen, fractional while a touchpad scrolls.
+    scroll: f64,
+    swipe: SwipeTracker,
+    last_click: Option<(usize, u32)>,
+
+    sender: Sender<Message>,
+    running: Option<Running>,
+    notice: Option<(String, bool)>,
+    rename: Option<(PathBuf, TextField)>,
+    clip: Option<Clip>,
+    colors: Palette,
+}
+
+impl App {
+    fn rows_on_screen(&self) -> usize {
+        view::rows_on_screen(self.height as i32)
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = self.browser.len().saturating_sub(self.rows_on_screen());
+        self.scroll = self.scroll.clamp(0.0, max as f64);
+    }
+
+    fn reveal_selection(&mut self) {
+        let selected = self.browser.selected;
+        let first = self.scroll as usize;
+        let rows = self.rows_on_screen().max(1);
+        if selected < first {
+            self.scroll = selected as f64;
+        } else if selected >= first + rows {
+            self.scroll = (selected + 1 - rows) as f64;
+        }
+        self.clamp_scroll();
+    }
+
+    /// Call after anything that changes the folder, filter or selection.
+    fn changed(&mut self) {
+        self.reveal_selection();
+        self.dirty = true;
+    }
+
+    fn navigate(&mut self, go: impl FnOnce(&mut Browser)) {
+        go(&mut self.browser);
+        self.rename = None;
+        self.last_click = None;
+        self.dirty = true;
+    }
+
+    /// Reads a folder on its own thread, so a hung drive blocks nothing else.
+    fn read(&self, request: Request) {
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = model::read_entries(&request.dir);
+            let _ = sender.send(Message::Loaded(request.id, result));
+        });
+    }
+
+    fn message(&mut self, message: Message) {
+        match message {
+            Message::Loaded(id, result) => {
+                if self.browser.loaded(id, result) {
+                    self.scroll = 0.0;
+                    self.rename = None;
+                    self.window.set_title(self.browser.dir.display().to_string());
+                }
+                self.changed();
+            }
+            Message::Progress(bytes) => {
+                if let Some(running) = &mut self.running {
+                    running.copied = bytes;
+                    self.dirty = true;
+                }
+            }
+            Message::Done(result) => self.finished(result),
+        }
+    }
+
+    /// Runs a file operation away from the UI thread.
+    fn start(
+        &mut self,
+        label: String,
+        inhibit: bool,
+        work: impl FnOnce(&AtomicBool, &mut dyn FnMut(u64)) -> io::Result<Done> + Send + 'static,
+    ) {
+        if self.running.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let inhibitor = inhibit.then(inhibit_idle).flatten();
+        self.close_warned = false;
+        self.running = Some(Running { label, copied: 0, cancel: cancel.clone(), inhibitor });
+        self.notice = None;
+        self.dirty = true;
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let mut progress = |bytes| {
+                if last.elapsed() >= Duration::from_millis(200) {
+                    last = Instant::now();
+                    let _ = sender.send(Message::Progress(bytes));
+                }
+            };
+            let result = work(&cancel, &mut progress).map_err(|e| e.to_string());
+            let _ = sender.send(Message::Done(result));
+        });
+    }
+
+    fn finished(&mut self, result: Result<Done, String>) {
+        if let Some(mut child) = self.running.take().and_then(|r| r.inhibitor) {
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+        let select = match result {
+            Ok(done) => {
+                if done.moved {
+                    self.clip = None;
+                }
+                done.select.filter(|p| p.parent() == Some(self.browser.dir.as_path()))
+            }
+            Err(e) => {
+                self.notice = Some((e, true));
+                None
+            }
+        };
+        self.browser.reload(select.and_then(|p| p.file_name().map(ToOwned::to_owned)));
+        self.dirty = true;
+        // Closing was waiting for this.
+        self.exit |= self.closing;
+    }
+
+    fn close(&mut self) {
+        match &self.running {
+            None => self.exit = true,
+            // The first request warns; the second cancels and leaves once the
+            // partial copy has been cleaned up.
+            Some(running) if self.close_warned => {
+                running.cancel.store(true, Ordering::Relaxed);
+                self.closing = true;
+            }
+            Some(_) => {
+                self.close_warned = true;
+                self.notice = Some(("Still working. Close again to cancel and quit.".into(), true));
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn take_clip(&mut self, cut: bool) {
+        let Some(path) = self.browser.selected_path() else { return };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let verb = if cut { "move" } else { "copy" };
+        self.notice = Some((format!("Ctrl+V to {verb} {name}"), false));
+        self.clip = Some(Clip { path, cut });
+        self.dirty = true;
+    }
+
+    fn paste(&mut self) {
+        let Some(clip) = &self.clip else { return };
+        if self.browser.loading() {
+            return;
+        }
+        let (from, moving) = (clip.path.clone(), clip.cut);
+        let into = self.browser.dir.clone();
+        let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let label = format!("{} {name}", if moving { "Moving" } else { "Copying" });
+        self.start(label, true, move |cancel, progress| {
+            let to = ops::transfer(&from, &into, moving, cancel, progress)?;
+            Ok(Done { select: Some(to), moved: moving })
+        });
+    }
+
+    fn trash(&mut self) {
+        let Some(path) = self.browser.selected_path() else { return };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.start(format!("Trashing {name}"), false, move |_, _| {
+            ops::trash(&path)?;
+            Ok(Done { select: None, moved: false })
+        });
+    }
+
+    fn start_rename(&mut self) {
+        let Some(path) = self.browser.selected_path() else { return };
+        let Some(entry) = self.browser.row(self.browser.selected) else { return };
+        if self.running.is_none() {
+            self.rename = Some((path, TextField::for_name(&entry.label, entry.is_dir)));
+            self.notice = None;
+            self.changed();
+        }
+    }
+
+    fn commit_rename(&mut self) {
+        let Some((path, field)) = self.rename.take() else { return };
+        self.dirty = true;
+        // Unchanged, including a name that is not valid UTF-8.
+        if path.file_name().is_some_and(|n| n.to_string_lossy() == field.text) {
+            return;
+        }
+        self.start("Renaming".into(), false, move |_, _| {
+            let to = ops::rename(&path, &field.text)?;
+            Ok(Done { select: Some(to), moved: false })
+        });
+    }
+
+    fn rename_key(&mut self, event: &KeyEvent, repeat: bool) {
+        let Modifiers { ctrl, alt, .. } = self.modifiers;
+        let Some((_, field)) = &mut self.rename else { return };
+        match event.keysym {
+            Keysym::Return | Keysym::KP_Enter if !repeat => return self.commit_rename(),
+            Keysym::Escape => self.rename = None,
+            Keysym::BackSpace => field.backspace(),
+            Keysym::Delete => field.delete(),
+            Keysym::Left => field.left(),
+            Keysym::Right => field.right(),
+            Keysym::Home => field.home(),
+            Keysym::End => field.end(),
+            _ if ctrl || alt => {}
+            _ => field.insert(event.utf8.as_deref().unwrap_or_default()),
+        }
+        self.dirty = true;
+    }
+
+    fn activate(&mut self) {
+        let Some(path) = self.browser.selected_path() else { return };
+        if self.browser.row(self.browser.selected).is_some_and(|e| e.is_dir) {
+            self.navigate(|b| b.open_dir(path));
+        } else {
+            open_external(path);
+        }
+    }
+
+    fn key(&mut self, event: &KeyEvent, repeat: bool) {
+        let Modifiers { ctrl, alt, logo, .. } = self.modifiers;
+        if logo {
+            return;
+        }
+        if self.rename.is_some() {
+            return self.rename_key(event, repeat);
+        }
+        let page = self.rows_on_screen().max(1) as isize;
+        // Shortcuts must work with Caps Lock or Shift held.
+        let sym = match event.keysym.raw() {
+            upper @ 0x41..=0x5a => Keysym::new(upper + 0x20),
+            _ => event.keysym,
+        };
+        match sym {
+            Keysym::Left if alt => return self.navigate(Browser::go_back),
+            Keysym::Right if alt => return self.navigate(Browser::go_forward),
+            Keysym::Up if alt => return self.navigate(Browser::go_parent),
+            Keysym::XF86_Back => return self.navigate(Browser::go_back),
+            Keysym::XF86_Forward => return self.navigate(Browser::go_forward),
+            Keysym::Return | Keysym::KP_Enter if !repeat => return self.activate(),
+            Keysym::q | Keysym::w if ctrl => return self.close(),
+            Keysym::c if ctrl => return self.take_clip(false),
+            Keysym::x if ctrl => return self.take_clip(true),
+            // Not on repeat: a held key must not act on file after file.
+            Keysym::v if ctrl && !repeat => return self.paste(),
+            Keysym::Delete if !repeat && !ctrl && !alt => return self.trash(),
+            Keysym::F2 => return self.start_rename(),
+            Keysym::h if ctrl => self.browser.toggle_hidden(),
+            Keysym::F5 => self.browser.reload(None),
+            Keysym::Escape if self.browser.query.is_empty() => {
+                if let Some(running) = &self.running {
+                    running.cancel.store(true, Ordering::Relaxed);
+                }
+                self.notice = None;
+            }
+            Keysym::Escape => self.browser.clear_query(),
+            Keysym::BackSpace if ctrl => self.browser.clear_query(),
+            // A held Backspace stops at an empty filter rather than going back.
+            Keysym::BackSpace if self.browser.query.is_empty() => {
+                if !repeat {
+                    self.navigate(Browser::go_back);
+                }
+                return;
+            }
+            Keysym::BackSpace => self.browser.pop_query(),
+            Keysym::Up => self.browser.move_selection(-1),
+            Keysym::Down => self.browser.move_selection(1),
+            Keysym::Page_Up => self.browser.move_selection(-page),
+            Keysym::Page_Down => self.browser.move_selection(page),
+            Keysym::Home => self.browser.move_selection(isize::MIN),
+            Keysym::End => self.browser.move_selection(isize::MAX),
+            _ => {
+                let Some(text) = event.utf8.as_deref() else { return };
+                if ctrl || alt || text.chars().all(char::is_control) {
+                    return;
+                }
+                self.browser.push_query(text);
+            }
+        }
+        self.changed();
+    }
+
+    fn pointer_event(&mut self, event: &PointerEvent) {
+        match event.kind {
+            PointerEventKind::Press { button, time, .. } => match button {
+                _ if self.rename.take().is_some() => self.dirty = true,
+                BTN_SIDE | BTN_BACK => self.navigate(Browser::go_back),
+                BTN_EXTRA | BTN_FORWARD => self.navigate(Browser::go_forward),
+                BTN_LEFT => {
+                    let Some(row) = view::row_at(event.position.1 as i32, self.scroll) else {
+                        return;
+                    };
+                    if row >= self.browser.len() {
+                        return;
+                    }
+                    let double = self.last_click.is_some_and(|(r, t)| {
+                        r == row && time.wrapping_sub(t) <= DOUBLE_CLICK_MS
+                    });
+                    self.browser.selected = row;
+                    self.last_click = Some((row, time));
+                    self.dirty = true;
+                    if double {
+                        self.activate();
+                    }
+                }
+                _ => {}
+            },
+            PointerEventKind::Axis { time, horizontal, vertical, source } => {
+                use wl_pointer::AxisSource;
+                let touch = matches!(source, Some(AxisSource::Finger | AxisSource::Continuous));
+                // The stop frame carries no source on some compositors.
+                if touch || horizontal.stop || vertical.stop {
+                    let stop = horizontal.stop || vertical.stop;
+                    match self.swipe.feed(time, horizontal.absolute, vertical.absolute, stop) {
+                        Some(Swipe::Back) => return self.navigate(Browser::go_back),
+                        Some(Swipe::Forward) => return self.navigate(Browser::go_forward),
+                        None => {}
+                    }
+                }
+                let rows = if vertical.value120 != 0 {
+                    f64::from(vertical.value120) / 120.0 * WHEEL_ROWS
+                } else if vertical.discrete != 0 {
+                    f64::from(vertical.discrete) * WHEEL_ROWS
+                } else {
+                    vertical.absolute / f64::from(view::ROW)
+                };
+                if rows != 0.0 {
+                    let before = self.scroll as usize;
+                    self.scroll += rows;
+                    self.clamp_scroll();
+                    // Redraw only when a different row reaches the top.
+                    self.dirty |= self.scroll as usize != before;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(&mut self, qh: &QueueHandle<Self>) {
+        let (w, h) = (self.width as i32 * self.scale, self.height as i32 * self.scale);
+        let need = (w * h * 4) as usize;
+        if self.pool.is_none() {
+            self.pool = SlotPool::new(need, &self.shm).ok();
+        }
+        let Some(pool) = self.pool.as_mut() else { return };
+        let Ok((buffer, bytes)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
+            return;
+        };
+        // SAFETY: the slot is page-aligned and only this function writes to it.
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u32>(), bytes.len() / 4)
+        };
+        let mut canvas = Canvas::new(pixels, w, h);
+        let working = self.running.as_ref().map(|r| match r.copied {
+            0 => format!("{}…  (Esc cancels)", r.label),
+            n => format!("{}…  {} MB  (Esc cancels)", r.label, n >> 20),
+        });
+        // A warning outranks progress; otherwise progress outranks old notices.
+        let notice = match (&self.notice, &working) {
+            (Some((text, true)), _) => Some((text.as_str(), true)),
+            (_, Some(text)) => Some((text.as_str(), false)),
+            (Some((text, error)), None) => Some((text.as_str(), *error)),
+            (None, None) => None,
+        };
+        let over = view::Overlay { rename: self.rename.as_ref().map(|(_, f)| f), notice };
+        let first = self.scroll as usize;
+        let scale = self.scale;
+        view::draw(&mut canvas, &mut self.fonts, &self.browser, &over, &self.colors, first, scale);
+
+        let surface = self.window.wl_surface();
+        surface.set_buffer_scale(self.scale);
+        if buffer.attach_to(surface).is_err() {
+            return;
+        }
+        surface.damage_buffer(0, 0, w, h);
+        surface.frame(qh, surface.clone());
+        self.window.commit();
+
+        self.dirty = false;
+        self.frame_pending = true;
+        self.last_draw = Instant::now();
+    }
+
+    /// Unmaps the frame buffers. The compositor keeps showing the last frame
+    /// from its own mapping, and the toolkit destroys a buffer still in use
+    /// only once the compositor releases it.
+    fn release_buffers(&mut self) {
+        self.pool = None;
+        // SAFETY: only returns free heap pages to the kernel.
+        unsafe { libc::malloc_trim(0) };
+    }
+}
+
+fn open_external(path: PathBuf) {
+    let child = Command::new("xdg-open")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match child {
+        // Reap it, or each opened file leaves a zombie behind.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("ferron-fm: cannot run xdg-open: {e}"),
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
+        self.scale = factor.max(1);
+        self.release_buffers();
+        self.dirty = true;
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.frame_pending = false;
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.close();
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        let width = configure.new_size.0.map_or(900, |v| v.get());
+        let height = configure.new_size.1.map_or(600, |v| v.get());
+        if (width, height) != (self.width, self.height) {
+            self.width = width;
+            self.height = height;
+            self.release_buffers();
+        }
+        self.configured = true;
+        // A new size must not be held back by a callback for the old one.
+        self.frame_pending = false;
+        self.clamp_scroll();
+        self.dirty = true;
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self
+                .seats
+                .get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|app: &mut App, _, event| app.key(&event, true)),
+                )
+                .ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seats.get_pointer(qh, &seat).ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+        }
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        // Pick up a theme changed while the window was in the background.
+        let colors = Palette::load();
+        if colors != self.colors {
+            self.colors = colors;
+            self.dirty = true;
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(&event, false);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(&event, true);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.modifiers = modifiers;
+    }
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            self.pointer_event(event);
+        }
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_compositor!(App);
+delegate_output!(App);
+delegate_shm!(App);
+delegate_seat!(App);
+delegate_keyboard!(App);
+delegate_pointer!(App);
+delegate_xdg_shell!(App);
+delegate_xdg_window!(App);
+delegate_registry!(App);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let start = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let start = std::fs::canonicalize(&start).unwrap_or(start);
+
+    let conn = Connection::connect_to_env()?;
+    let (globals, queue) = registry_queue_init(&conn)?;
+    let qh = queue.handle();
+    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
+    WaylandSource::new(conn.clone(), queue).insert(event_loop.handle())?;
+
+    let compositor = CompositorState::bind(&globals, &qh)?;
+    let shell = XdgShell::bind(&globals, &qh)?;
+    let shm = Shm::bind(&globals, &qh)?;
+
+    let (sender, messages) = channel::channel();
+    event_loop.handle().insert_source(messages, |event, _, app: &mut App| {
+        if let channel::Event::Msg(message) = event {
+            app.message(message);
+        }
+    })?;
+
+    let browser = Browser::new(start);
+    let window = shell.create_window(
+        compositor.create_surface(&qh),
+        WindowDecorations::RequestServer,
+        &qh,
+    );
+    window.set_app_id("ferron-fm");
+    window.set_title(browser.dir.display().to_string());
+    window.set_min_size(Some((320, 200)));
+    window.commit();
+
+    let mut app = App {
+        registry: RegistryState::new(&globals),
+        seats: SeatState::new(&globals, &qh),
+        outputs: OutputState::new(&globals, &qh),
+        shm,
+        window,
+        loop_handle: event_loop.handle(),
+        keyboard: None,
+        pointer: None,
+        pool: None,
+        fonts: Fonts::new(),
+        width: 900,
+        height: 600,
+        scale: 1,
+        configured: false,
+        dirty: false,
+        frame_pending: false,
+        last_draw: Instant::now(),
+        exit: false,
+        browser,
+        modifiers: Modifiers::default(),
+        scroll: 0.0,
+        swipe: SwipeTracker::default(),
+        last_click: None,
+        sender,
+        running: None,
+        close_warned: false,
+        closing: false,
+        notice: None,
+        rename: None,
+        clip: None,
+        colors: Palette::load(),
+    };
+
+    while !app.exit {
+        // Sleep until input arrives; wake once more only to free held buffers.
+        let timeout = app
+            .pool
+            .is_some()
+            .then(|| IDLE_RELEASE.saturating_sub(app.last_draw.elapsed()));
+        if let Some(request) = app.browser.take_request() {
+            app.read(request);
+        }
+        event_loop.dispatch(timeout, &mut app)?;
+        if app.configured && app.dirty && !app.frame_pending {
+            app.draw(&qh);
+        } else if app.pool.is_some() && app.last_draw.elapsed() >= IDLE_RELEASE {
+            app.release_buffers();
+        }
+    }
+    Ok(())
+}
