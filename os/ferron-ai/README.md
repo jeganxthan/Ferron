@@ -7,6 +7,8 @@ The CLI runs once, prints JSON and exits. It needs the current Ferron session
 
 ```sh
 ai=./target/release/ferron-ai
+"$ai" tools                           # local capabilities and installed plugin metadata
+"$ai" context                         # live desktop snapshot including window titles
 "$ai" apps
 "$ai" windows
 "$ai" open vscode                       # preview
@@ -290,3 +292,19 @@ Open Settings → Ferron AI → Browse plugins. Settings fetches the GitHub Acti
 Installed plugins appear on the main Ferron AI page. Their manifests in `$XDG_DATA_HOME/ferron/ai-plugins/installed` describe connection fields, actions and query triggers. A reply with `"summarize": true` has a `text` per item, which goes to the reasoning model in a separate conversation. “Summarize them” after a plugin answer repeats its question as a summary. Spoken answers go to the chosen speech model. Remove deletes the saved account first. Plugins run with user privileges. Only install from a trusted catalog.
 
 Mail uses an app password with TLS IMAP on port 993 and stores the account in Ferron Passwords. Ask “Check my important emails” or “How many unread emails do I have?”. Mail replies bypass the reasoning provider and speech output.
+
+## Aether core harness
+
+The build reads the Ferron IPC Action enum for inventory. Only typed, validated
+commands can execute. Plugin discovery reads local activation manifests on each
+request. The tools listing omits connection fields and credentials.
+
+Try “Open another terminal on workspace 2” in chat. The harness checks for a
+new matching window, resolves the workspace number on that window’s monitor,
+and verifies placement by stable workspace ID. Higher numbers use the last
+available workspace. Verification retries reads only.
+
+For CLI execution, the optional JSON field `verified` reports observed focus,
+minimization, floating state, closure or split column placement. An absent
+field means no verification was performed. The context command reads private
+window titles locally. Treat its output as sensitive when sharing logs.

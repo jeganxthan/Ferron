@@ -1,7 +1,7 @@
 //! Whole utterances only. No generated text, partial input or shell expressions.
 use super::{Chat, Started, window_names};
 use ferron_ai::{Desktop, Result};
-use ferron_ipc::Action;
+use crate::harness;
 use std::{
     env,
     os::unix::net::UnixDatagram,
@@ -215,9 +215,7 @@ impl Chat {
             .clone();
         let id = match op {
             Focus(_) => {
-                d.send(Action::FocusMonitor {
-                    output: output.clone(),
-                })?;
+                harness::monitor(d, None, output.clone())?;
                 self.last = None;
                 self.recent = None;
                 return Ok(format!("Switched to monitor {n} ({output})."));
@@ -262,10 +260,7 @@ impl Chat {
         };
         let apps = d.apps()?;
         let label = d.windows()?.iter().find(|w|w.id==id).map(|w|window_names::label(w,&apps)).ok_or("Window closed.")?;
-        d.send(Action::MoveWindowToMonitor {
-            id: Some(id),
-            output,
-        })?;
+        harness::monitor(d, Some(id), output)?;
         self.recent = None;
         self.last = Some(id);
         Ok(format!("Sent {label} to monitor {n}."))

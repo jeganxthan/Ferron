@@ -69,6 +69,9 @@ pub enum Mode {
 }
 
 pub trait Desktop {
+    fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
+        Err("Workspace information is unavailable.".into())
+    }
     fn windows(&mut self) -> Result<Vec<Target>>;
     fn outputs(&mut self) -> Result<Vec<String>> { Ok(Vec::new()) }
     fn apps(&mut self) -> Result<Vec<App>>;
@@ -114,6 +117,12 @@ fn run(name: &str, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 impl Desktop for Ferron {
+    fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
+        match self.request(Request::Workspaces)? {
+            Response::Workspaces(all) => Ok(all),
+            _ => Err("Unexpected workspaces reply".into()),
+        }
+    }
     fn windows(&mut self) -> Result<Vec<Target>> {
         let mut ws: Vec<Target> = match self.request(Request::Windows)? {
             Response::Windows(ws) => ws.into_iter().map(Target::from).collect(),
@@ -154,10 +163,7 @@ impl Desktop for Ferron {
             Some(id) => self.windows()?.iter().find(|w| w.id == id).and_then(|w| w.workspace),
             None => None,
         };
-        let Response::Workspaces(all) = self.request(Request::Workspaces)? else {
-            return Err("Unexpected workspaces reply".into());
-        };
-        Ok(all
+        Ok(self.workspaces()?
             .iter()
             .find(|w| if window.is_some() { Some(w.id) == workspace } else { w.is_focused })
             .map(|w| w.idx))

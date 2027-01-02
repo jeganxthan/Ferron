@@ -8,7 +8,9 @@ use crate::{
     live::{self, Command, Open},
     preview,
 };
-use ferron_ai::{Action, Desktop, Ferron, Mode, Result, Target, dispatch};
+use ferron_ai::{Action, Desktop, Ferron, Mode, Result, Target};
+use crate::harness::{self, Started, move_to, matches_app};
+#[cfg(test)]
 use ferron_ipc::{Action as Ipc, WorkspaceReferenceArg};
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
@@ -18,81 +20,12 @@ const EXECUTE: Mode = Mode::Execute {
     confirmed_close: None,
 };
 
-/// A command that ran before its sentence was finished.
-struct Started {
-    /// The app or phrase, to notice when the text changed.
-    key: String,
-    before: Vec<u64>,
-    fresh: bool,
-    class: Option<String>,
-    at: Instant,
-    /// The requested tab and where the window went.
-    tab: Option<(u8, u8)>,
-    reply: String,
-}
-
-impl Started {
-    fn launch(d: &mut impl Desktop, app: &str) -> Result<Self> {
-        Self::start(d,app,false)
-    }
-
-    fn start(d: &mut impl Desktop, app: &str, fresh:bool) -> Result<Self> {
-        let entry = d.apps()?.into_iter().find(|a| a.id==app).ok_or("That app is no longer installed.")?;
-        let before = d.windows()?.iter().map(|w| w.id).collect();
-        if fresh { d.launch_new(app)?; } else { d.launch(app)?; }
-        Ok(Self { key: app.into(), fresh, class:entry.startup_wm_class, before, at: Instant::now(), tab: None, reply: String::new() })
-    }
-
-    fn copy(&self) -> Self {
-        Self {
-            key: self.key.clone(),
-            before: self.before.clone(), fresh:self.fresh, class:self.class.clone(),
-            at: self.at,
-            tab: self.tab,
-            reply: self.reply.clone(),
-        }
-    }
-
-    fn wait(&self, d: &mut impl Desktop, limit: Duration) -> Result<Option<u64>> {
-        loop {
-            if let Some(window) = self.window(d, true)? {
-                return Ok(Some(window.id));
-            }
-            if self.at.elapsed() >= limit {
-                return Ok(None);
-            }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-    }
-
-    /// The window that belongs to this launch. Some apps only focus the one they have.
-    fn window(&self, d: &mut impl Desktop, patient: bool) -> Result<Option<Target>> {
-        let windows: Vec<_> = d.windows()?.into_iter().filter(|w| matches_app(&self.key, w) || self.class.as_deref().is_some_and(|class| matches_app(class,w))).collect();
-        if let Some(new) = windows.iter().find(|w| !self.before.contains(&w.id)) {
-            return Ok(Some(new.clone()));
-        }
-        if self.fresh || patient && self.at.elapsed() < Duration::from_millis(1500) {
-            return Ok(None);
-        }
-        Ok(windows.into_iter().find(|w| w.focused))
-    }
-}
-
 /// What the island shows while the user still types or speaks.
 #[derive(Debug, Default, PartialEq, serde::Serialize)]
 struct Live {
     status: Option<String>,
     /// The whole text is a known command, so Enter is not needed.
     complete: bool,
-}
-
-fn move_to(d: &mut impl Desktop, id: u64, tab: u8) -> Result<u8> {
-    d.send(Ipc::MoveWindowToWorkspace {
-        window_id: Some(id),
-        reference: WorkspaceReferenceArg::Index(tab),
-        focus: true,
-    })?;
-    Ok(d.tab(Some(id))?.unwrap_or(tab))
 }
 
 /// Ferron always has one empty tab at the end and uses it for higher numbers.
@@ -111,20 +44,6 @@ struct Chat {
     pending_scan: Option<((crate::config::Config, bool), String)>,
     conversation: crate::conversation::Conversation,
     plugins: crate::plugins::Plugins,
-}
-
-fn matches_app(app: &str, w: &Target) -> bool {
-    let id = app.trim_end_matches(".desktop");
-    let alias = match id {
-        "org.mozilla.firefox" => "firefox",
-        "vscode" => "code",
-        "rustyfiles" => "com.rustyfiles.linux",
-        "ferron-settings-cpui" => "ferron-settings",
-        _ => id,
-    };
-    w.app_id
-        .as_deref()
-        .is_some_and(|v| v.eq_ignore_ascii_case(id) || v.eq_ignore_ascii_case(alias))
 }
 
 #[cfg(test)]
@@ -407,7 +326,7 @@ impl Chat {
         self.recent = None;
         let Some(tab) = tab else {
             // Don't hold up the next command until the app is ready.
-            self.recent = Some(started.copy());
+            self.recent = Some(started.clone());
             return Ok(if started.fresh {format!("Requested a new {name} window.")} else {format!("Opening {name}.")});
         };
         // Large apps need a while, and moving needs their window.
@@ -426,14 +345,13 @@ impl Chat {
         match command {
             Command::Open(Open { id, name, tab, fresh, .. }) => {
                 let started = match self.started.get(i) {
-                    Some(s) if s.key == *id && (!*fresh || s.fresh || s.window(d,false)?.is_some_and(|w| !s.before.contains(&w.id))) => s.copy(),
+                    Some(s) if s.key == *id && (!*fresh || s.fresh || s.window(d,false)?.is_some_and(|w| !s.before.contains(&w.id))) => s.clone(),
                     _ => Started::start(d, id, *fresh)?,
                 };
                 self.opened(d, id, name, *tab, &started)
             }
             Command::Tab(tab) => {
-                d.send(Ipc::FocusWorkspace { reference: WorkspaceReferenceArg::Index(*tab) })?;
-                let got = d.tab(None)?.unwrap_or(*tab);
+                let got = harness::focus_workspace(d, *tab)?;
                 self.last = None;
                 self.recent = None;
                 let label = tab_name(*tab, got);
@@ -756,44 +674,25 @@ impl Chat {
             | Action::Floating { id, .. } => *id,
             _ => return Err("That action isn't enabled in chat.".into()),
         };
-        let action = dispatch(d, action, EXECUTE)?;
+        let outcome = harness::execute(d, action, EXECUTE)?;
         let apps = d.apps().unwrap_or_default();
-        let start = Instant::now();
-        loop {
-            let ws = d.windows()?;
-            let w = ws
-                .iter()
-                .find(|w| w.id == id)
-                .ok_or("That window is no longer open.")?;
-            let name = window_names::label(w,&apps);
-            let reply = match action {
-                Action::Focus { .. } if w.focused && !w.minimized => {
-                    Some(format!("Focused {name}."))
-                }
-                Action::Minimize { .. } if w.minimized => Some(format!("Minimized {name}.")),
-                Action::Floating { enabled, .. } if w.floating == enabled => Some(format!(
-                    "{name} is {}.",
-                    if enabled { "floating" } else { "tiled" }
-                )),
-                // Ferron IPC doesn't expose these state flags.
-                Action::Maximize { .. } | Action::Fullscreen { .. } => Some(format!(
-                    "Requested to {}.",
-                    describe(&action,&ws,&apps)
-                )),
-                _ => None,
-            };
-            if let Some(reply) = reply {
-                self.last = Some(id);
-                return Ok(reply);
-            }
-            if start.elapsed() >= Duration::from_secs(1) {
-                return Ok(format!(
-                    "I couldn't verify the request to {}.",
-                    describe(&action,&ws,&apps)
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(40));
+        let action = outcome.action;
+        let ws = outcome.windows;
+        if outcome.verified == Some(false) {
+            return Ok(format!("I couldn't verify the request to {}.", describe(&action,&ws,&apps)));
         }
+        self.last = Some(id);
+        if outcome.verified.is_none() {
+            return Ok(format!("Requested to {}.", describe(&action,&d.windows()?,&apps)));
+        }
+        let w = ws.iter().find(|w| w.id == id).ok_or("That window is no longer open.")?;
+        let name = window_names::label(w, &apps);
+        Ok(match action {
+            Action::Focus { .. } => format!("Focused {name}."),
+            Action::Minimize { .. } => format!("Minimized {name}."),
+            Action::Floating { enabled, .. } => format!("{name} is {}.", if enabled { "floating" } else { "tiled" }),
+            _ => unreachable!(),
+        })
     }
 }
 
@@ -941,6 +840,8 @@ mod tests {
     struct Fake {
         windows: Vec<Target>,
         events: Vec<String>,
+        active: u8,
+        ignore_move: bool,
     }
     #[test]
     fn monitor_commands_use_real_output_names() {
@@ -970,7 +871,32 @@ mod tests {
                 .map(|(id, name)| ferron_ai::App { id: format!("{id}.desktop"), name: name.into(), ..Default::default() })
                 .into())
         }
+        fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
+            let mut all: Vec<_> = (1..=2).map(|idx| ferron_ipc::Workspace {
+                id: if idx == 1 { 1 } else { 42 }, idx, name: None, output: Some("DP-1".into()),
+                is_active: idx == self.active.max(1), is_focused: idx == self.active.max(1),
+                is_urgent: false, active_window_id: None,
+            }).collect();
+            all.push(ferron_ipc::Workspace {
+                id: 99, output: Some("eDP-1".into()), is_active: true, is_focused: false,
+                ..all[0].clone()
+            });
+            Ok(all)
+        }
         fn send(&mut self, action: Ipc) -> Result<()> {
+            if !self.ignore_move {
+                match &action {
+                    Ipc::MoveWindowToMonitor { id: Some(id), output } => {
+                        self.windows.iter_mut().find(|w| w.id == *id).unwrap().workspace =
+                            Some(if output == "DP-1" { 1 } else { 99 });
+                    }
+                    Ipc::FocusWorkspace {reference: WorkspaceReferenceArg::Id(id)} => self.active = if *id == 42 {2} else {1},
+                    Ipc::MoveWindowToWorkspace {window_id: Some(id), reference: WorkspaceReferenceArg::Id(dest), ..} => {
+                        self.windows.iter_mut().find(|w| w.id == *id).unwrap().workspace = Some(*dest);
+                    }
+                    _ => {}
+                }
+            }
             self.events.push(match action {
                 Ipc::MoveWindowToWorkspace { window_id, reference, .. } => format!("move {window_id:?} {reference:?}"),
                 Ipc::FocusWindow { id } => {
@@ -1031,7 +957,7 @@ mod tests {
         assert!(chat.live(&mut d, "open the vscode in tab 2", true).unwrap().complete);
         let reply = chat.answer(&mut d, "Open the VS Code in tab 2.").unwrap();
         assert_eq!(reply, "Visual Studio Code is open in tab 2.");
-        assert_eq!(d.events, ["open vscode.desktop", "move Some(1) Index(2)"]);
+        assert_eq!(d.events, ["open vscode.desktop", "move Some(1) Id(42)"]);
         // The same request again is a new one.
         chat.live(&mut d, "", false).unwrap();
         chat.live(&mut d, "open vscode", false).unwrap();
@@ -1044,7 +970,7 @@ mod tests {
         chat.answer(&mut d, "open vscode").unwrap();
         assert!(chat.live(&mut d, "in tab 2", true).unwrap().complete);
         assert_eq!(chat.answer(&mut d, "In tab 2.").unwrap(), "Moved the window to tab 2.");
-        assert_eq!(d.events, ["open vscode.desktop", "move Some(1) Index(2)"]);
+        assert_eq!(d.events, ["open vscode.desktop", "move Some(1) Id(42)"]);
     }
 
     #[test]
@@ -1094,6 +1020,46 @@ mod tests {
         assert_eq!(lines[0], r#"{"status":"Opening Visual Studio Code…","complete":false}"#);
         assert_eq!(lines[1], r#""Opening Visual Studio Code.""#);
         assert_eq!(d.events.len(), 1);
+    }
+
+    #[test]
+    fn harness_preserves_preview_and_close_permissions() {
+        let mut d = Fake::default();
+        d.launch("Alacritty.desktop").unwrap();
+        let preview = harness::execute(&mut d, Action::Minimize { id: 1 }, Mode::Preview).unwrap();
+        assert_eq!(preview.verified, None);
+        assert!(harness::execute(&mut d, Action::Close { id: 1 }, EXECUTE).is_err());
+        assert!(move_to(&mut d, 1, 0).is_err());
+        assert_eq!(d.events.len(), 1);
+        let result = harness::execute(&mut d, Action::Minimize { id: 1 }, EXECUTE).unwrap();
+        assert_eq!(result.verified, Some(true));
+    }
+
+    #[test]
+    fn workspace_index_is_local_to_the_windows_output() {
+        let mut d = Fake::default();
+        d.launch("Alacritty.desktop").unwrap();
+        d.windows[0].workspace = Some(99);
+        assert_eq!(move_to(&mut d, 1, 2).unwrap(), 1);
+        assert_eq!(d.windows[0].workspace, Some(99));
+        let snapshot = harness::context(&mut d).unwrap();
+        assert_eq!(snapshot["windows"][0]["workspace"], 99);
+        assert_eq!(snapshot["monitors"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn another_terminal_moves_only_the_new_window() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        d.launch("Alacritty.desktop").unwrap();
+        let answer = chat.answer(&mut d, "open another terminal on workspace 2").unwrap();
+        assert_eq!(answer, "Terminal is open in tab 2.");
+        assert_eq!(d.windows.len(), 2);
+        assert_eq!(d.windows[0].workspace, Some(1));
+        assert_eq!(d.windows[1].workspace, Some(42));
+        assert_eq!(d.events[1], "new");
+        d.ignore_move = true;
+        assert!(move_to(&mut d, 1, 2).is_err());
+        assert_eq!(d.events.iter().filter(|e| e.starts_with("move")).count(), 2);
     }
 
     #[test]

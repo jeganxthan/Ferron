@@ -1,3 +1,4 @@
+mod harness;
 mod plugin_catalog;
 mod plugin_host;
 mod plugins;
@@ -15,10 +16,10 @@ mod search;
 mod voice;
 mod duck;
 mod voice_config;
-use ferron_ai::{Action, Desktop, Ferron, Mode, Result, dispatch};
+use ferron_ai::{Action, Desktop, Ferron, Mode, Result};
 use serde_json::{Value, json};
 
-const HELP: &str = "ferron-ai windows | apps | chat
+const HELP: &str = "ferron-ai windows | apps | tools | context | chat
 ferron-ai [--execute] [--confirm-close ID] ACTION
   ask COMMAND (execution supports exact app launches and focused-window controls)
   open NAME_OR_DESKTOP_ID
@@ -71,6 +72,8 @@ fn run(args: &[&str]) -> Result<Value> {
     }
     let mut d = Ferron::default();
     let (mode, args) = match args {
+        ["tools"] => return Ok(harness::tools()),
+        ["context"] => return harness::context(&mut d),
         ["windows"] => return Ok(json!(d.windows()?)),
         ["apps"] => return Ok(json!(d.apps()?)),
         ["--execute", "--confirm-close", id, rest @ ..] => (
@@ -101,12 +104,13 @@ fn run(args: &[&str]) -> Result<Value> {
         }
         _ => (parse(args)?, false),
     };
-    let action = dispatch(&mut d, action, mode)?;
+    let outcome = harness::execute(&mut d, action, mode)?;
     let status = match mode {
         Mode::Preview => "preview",
         Mode::Execute { .. } => "dispatched",
     };
-    let mut result = json!({"status":status,"request":action});
+    let mut result = json!({"status":status,"request":outcome.action});
+    if let Some(verified) = outcome.verified { result["verified"] = json!(verified); }
     if native {
         result["source"] = json!("native");
     }

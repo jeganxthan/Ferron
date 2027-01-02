@@ -1,6 +1,6 @@
 //! Answers questions with installed plugins.
 use crate::{
-    plugin_catalog,
+    harness,
     plugin_host::{self, Reply},
 };
 
@@ -19,7 +19,7 @@ impl Plugins {
             Some(last) if follows(text) => format!("{text} {last}"),
             _ => text.to_owned(),
         };
-        for plugin in plugin_catalog::installed()
+        for plugin in harness::plugins()
             .into_iter()
             .filter(|p| p.responds(&text))
         {
