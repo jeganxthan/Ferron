@@ -63,13 +63,21 @@ impl Hits {
     }
 }
 
+/// A folder's size as shown.
+pub struct Size {
+    pub bytes: u64,
+    pub done: bool,
+    /// When the oldest part of it was counted, in Unix seconds.
+    pub counted: u64,
+}
+
 /// What the window shows on top of the folder itself.
 pub struct Overlay<'a> {
     pub rename: Option<&'a TextField>,
     /// A progress or result line, and whether it is an error.
     pub notice: Option<(&'a str, bool)>,
     /// Calculated folder sizes, and whether each is finished.
-    pub sizes: &'a HashMap<PathBuf, (u64, bool)>,
+    pub sizes: &'a HashMap<PathBuf, Size>,
     pub places: &'a Sections,
     pub home: &'a Path,
     /// Set while the disk usage tree replaces the file list.
@@ -446,8 +454,13 @@ pub fn draw(
             let cell = Rect::new(size_x - s(6), y, s(SIZE - 6), s(ROW));
             hits.0.push((cell, Hit::Size(index)));
             match over.sizes.get(&b.dir.join(&entry.name)) {
-                Some(&(bytes, true)) => format::size(bytes),
-                Some(&(bytes, false)) => format!("{}…", format::size(bytes)),
+                Some(size) if !size.done => format!("{}…", format::size(size.bytes)),
+                // Say how old a number is once it may have drifted.
+                Some(size) => match crate::sizes::now().saturating_sub(size.counted) {
+                    0..3600 => format::size(size.bytes),
+                    age @ 3600..86400 => format!("{} · {} h", format::size(size.bytes), age / 3600),
+                    age => format!("{} · {} d", format::size(size.bytes), age / 86400),
+                },
                 None => "Calculate size".into(),
             }
         };

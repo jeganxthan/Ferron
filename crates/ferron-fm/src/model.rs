@@ -1,7 +1,7 @@
 //! What the window shows, with no Wayland or drawing in it.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -69,13 +69,19 @@ fn extension(entry: &Entry) -> &str {
 }
 
 /// Folders stay above files whichever way round the order is.
-fn compare(a: &Entry, b: &Entry, sort: Sort) -> Ordering {
+fn compare(a: &Entry, b: &Entry, sort: Sort, folders: &HashMap<OsString, u64>) -> Ordering {
     let by = match sort.key {
         SortKey::Name => natural(&a.key, &b.key),
         SortKey::Modified => a.modified.cmp(&b.modified),
         SortKey::Type => extension(a).cmp(extension(b)),
-        // A folder's own size says nothing about what is in it.
-        SortKey::Size if a.is_dir => Ordering::Equal,
+        // A folder's own size says nothing about what is in it. Folders not
+        // yet counted go after the counted ones, whichever way round.
+        SortKey::Size if a.is_dir && b.is_dir => match (folders.get(&a.name), folders.get(&b.name)) {
+            (Some(x), Some(y)) => x.cmp(y),
+            (x, y) => {
+                return y.is_some().cmp(&x.is_some()).then_with(|| natural(&a.key, &b.key));
+            }
+        },
         SortKey::Size => a.size.cmp(&b.size),
     };
     let by = if sort.descending { by.reverse() } else { by };
@@ -142,6 +148,8 @@ pub struct Browser {
     pub selected: usize,
     pub show_hidden: bool,
     pub sort: Sort,
+    /// Counted sizes of the folders listed, for sorting by size.
+    folder_sizes: HashMap<OsString, u64>,
     pub error: Option<String>,
     entries: Vec<Entry>,
     visible: Vec<usize>,
@@ -163,6 +171,7 @@ impl Browser {
             query: String::new(),
             selected: 0,
             show_hidden: false,
+            folder_sizes: HashMap::new(),
             sort: Sort { key: SortKey::Name, descending: false },
             error: None,
             entries: Vec::new(),
@@ -268,6 +277,9 @@ impl Browser {
         }
         let changed = self.dir != pending.dir;
         self.dir = pending.dir;
+        if changed {
+            self.folder_sizes.clear();
+        }
         self.entries = entries;
         self.refilter();
         if matches!(pending.step, Step::Reload) {
@@ -353,6 +365,22 @@ impl Browser {
             matches!(key, SortKey::Modified | SortKey::Size)
         };
         self.sort = Sort { key, descending };
+        self.reorder();
+    }
+
+    /// Takes counted folder sizes. True if that moved rows.
+    pub fn set_folder_sizes(&mut self, sizes: impl IntoIterator<Item = (OsString, u64)>) -> bool {
+        self.folder_sizes.extend(sizes);
+        if self.sort.key != SortKey::Size {
+            return false;
+        }
+        let before = self.visible.clone();
+        self.reorder();
+        self.visible != before
+    }
+
+    /// Sorts again, keeping the same rows chosen.
+    fn reorder(&mut self) {
         let (name, marked) = (self.selected_name(), self.marked.take());
         self.refilter();
         if let Some(name) = name {
@@ -461,7 +489,7 @@ impl Browser {
             .filter(|(_, e)| hidden || !e.key.starts_with('.'))
             .filter_map(|(i, e)| rank(&e.key, &query).map(|r| (r, i)))
             .collect();
-        found.sort_by(|a, b| compare(&self.entries[a.1], &self.entries[b.1], self.sort));
+        found.sort_by(|a, b| compare(&self.entries[a.1], &self.entries[b.1], self.sort, &self.folder_sizes));
         // Stable, so the chosen order holds within a rank.
         found.sort_by_key(|&(r, _)| r);
         self.visible = found.into_iter().map(|(_, i)| i).collect();
@@ -750,6 +778,25 @@ mod tests {
         let mut again = b.selection();
         again.sort();
         assert_eq!(again, sorted);
+    }
+
+    #[test]
+    fn counted_folders_sort_by_size_above_uncounted_ones() {
+        let tree = Tree::new("bysize");
+        for name in ["zeta", "yon", "xen"] {
+            fs::create_dir(tree.0.join(name)).unwrap();
+        }
+        let mut b = open(&tree.0);
+        let folders = |b: &Browser| {
+            (0..b.len()).filter_map(|i| b.row(i).filter(|e| e.is_dir).map(|e| e.label.clone())).collect::<Vec<_>>()
+        };
+        b.sort_by(SortKey::Size);
+        let moved = b.set_folder_sizes([("yon".into(), 5), ("zeta".into(), 9)]);
+        assert!(moved);
+        assert_eq!(folders(&b)[..2], ["zeta", "yon"]);
+        b.sort_by(SortKey::Size);
+        assert_eq!(folders(&b)[..2], ["yon", "zeta"]);
+        assert!(folders(&b)[2..].contains(&"xen".to_owned()));
     }
 
     #[test]

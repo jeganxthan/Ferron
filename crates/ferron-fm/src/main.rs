@@ -7,6 +7,7 @@ mod format;
 mod model;
 mod ops;
 mod places;
+mod sizes;
 mod theme;
 mod usage;
 mod view;
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferron_ui::font::Fonts;
@@ -61,6 +63,9 @@ use theme::Palette;
 const IDLE_RELEASE: Duration = Duration::from_secs(1);
 const DOUBLE_CLICK_MS: u32 = 400;
 const WHEEL_ROWS: f64 = 3.0;
+const RECHECK_AFTER: Duration = Duration::from_secs(60);
+/// Seconds for which a stopped "Calculate size" can be carried on.
+const RESUME_COUNT: u64 = 600;
 
 // Linux input button codes.
 const BTN_LEFT: u32 = 0x110;
@@ -77,8 +82,11 @@ enum Message {
     Loaded(u64, io::Result<Vec<Entry>>),
     Progress(u64),
     Done(Done),
-    /// Bytes counted for a folder, and once finished whether all was readable.
-    Size(PathBuf, u64, Option<bool>),
+    /// Bytes counted so far for a folder (`None`), or its finished size as
+    /// when it was counted and whether all was readable.
+    Size(PathBuf, u64, Option<(u64, bool)>),
+    /// Cached sizes of the subfolders shown: path, bytes, when counted.
+    Known(Vec<(PathBuf, u64, u64)>),
     /// Files and bytes a disk usage scan has counted.
     Scanning(u64, u64, u64),
     Scanned(u64, Option<(usage::Node, u64)>),
@@ -171,9 +179,18 @@ struct App {
     home: PathBuf,
     places: places::Sections,
     hits: view::Hits,
-    sizes: HashMap<PathBuf, (u64, bool)>,
+    sizes: HashMap<PathBuf, view::Size>,
     /// Stops the size calculation under way.
     sizing: Arc<AtomicBool>,
+    store: sizes::Store,
+    /// Cancels the background update of cached sizes.
+    rechecking: Arc<AtomicBool>,
+    /// The folder whose cached sizes have been asked for.
+    sizes_for: Option<PathBuf>,
+    /// Threads counting folders.
+    workers: Vec<JoinHandle<()>>,
+    /// When each folder's sizes were last brought up to date.
+    checked: HashMap<PathBuf, Instant>,
     usage: Option<usage::Session>,
     last_scan: u64,
 
@@ -226,6 +243,8 @@ impl App {
         go(&mut self.browser);
         if self.browser.loading() {
             self.stop_sizing();
+            self.rechecking.store(true, Ordering::Relaxed);
+            self.sizes_for = None;
         }
         self.rename = None;
         self.last_click = None;
@@ -235,7 +254,7 @@ impl App {
     fn stop_sizing(&mut self) {
         self.sizing.store(true, Ordering::Relaxed);
         // A half-counted total must not look like an answer.
-        self.sizes.retain(|_, (_, done)| *done);
+        self.sizes.retain(|_, size| size.done);
     }
 
     /// Adds up the folder on the row, replacing any calculation under way.
@@ -247,21 +266,83 @@ impl App {
         let path = self.browser.dir.join(&entry.name);
         self.stop_sizing();
         self.sizing = Arc::new(AtomicBool::new(false));
-        self.sizes.insert(path.clone(), (0, false));
+        self.sizes.insert(path.clone(), view::Size { bytes: 0, done: false, counted: sizes::now() });
         self.dirty = true;
-        let (cancel, sender) = (self.sizing.clone(), self.sender.clone());
-        std::thread::spawn(move || {
+        let (cancel, sender, store) = (self.sizing.clone(), self.sender.clone(), self.store.clone());
+        let worker = std::thread::spawn(move || {
             let mut last = Instant::now();
-            let (total, complete) = ops::folder_size(&path, &cancel, &mut |bytes| {
+            // Only recent listings are trusted: enough to carry on where an
+            // interrupted count stopped.
+            let since = sizes::now().saturating_sub(RESUME_COUNT);
+            let old = store.load(|p| p.starts_with(&path));
+            let found = sizes::walk(&path, &old, since, &cancel, &mut |bytes| {
                 if last.elapsed() >= Duration::from_millis(200) {
                     last = Instant::now();
                     let _ = sender.send(Message::Size(path.clone(), bytes, None));
                 }
             });
-            if !cancel.load(Ordering::Relaxed) {
-                let _ = sender.send(Message::Size(path, total, Some(complete)));
+            drop(old);
+            if found.finished {
+                send_and_save(&sender, &store, vec![path], found.records);
+            } else {
+                let _ = store.keep(found.records);
             }
         });
+        self.keep_worker(worker);
+    }
+
+    /// Remembers a counting thread, to let it save before the program ends.
+    fn keep_worker(&mut self, worker: JoinHandle<()>) {
+        self.workers.retain(|w| !w.is_finished());
+        self.workers.push(worker);
+    }
+
+    /// Shows the sizes already known for this folder's subfolders, then brings
+    /// them up to date.
+    fn show_known_sizes(&mut self) {
+        self.rechecking.store(true, Ordering::Relaxed);
+        self.rechecking = Arc::new(AtomicBool::new(false));
+        let dir = self.browser.dir.clone();
+        // Coming straight back is not worth another walk.
+        let recheck = !self.checked.get(&dir).is_some_and(|t| t.elapsed() < RECHECK_AFTER);
+        if recheck {
+            self.checked.insert(dir.clone(), Instant::now());
+        }
+        let (cancel, sender, store) = (self.rechecking.clone(), self.sender.clone(), self.store.clone());
+        let worker = std::thread::spawn(move || {
+            let known = store.load(|p| p.parent() == Some(&dir));
+            if known.is_empty() {
+                return;
+            }
+            let shown = known
+                .iter()
+                .filter(|(_, r)| r.counted > 0)
+                .map(|(p, r)| (p.clone(), r.total, r.counted))
+                .collect();
+            let _ = sender.send(Message::Known(shown));
+            if !recheck {
+                return;
+            }
+            let roots: Vec<PathBuf> = known.into_keys().collect();
+            let old = store.load(|p| roots.iter().any(|r| p.starts_with(r)));
+            let mut found = sizes::Records::new();
+            let (mut done, mut part) = (Vec::new(), sizes::Records::new());
+            for root in roots {
+                let walked = sizes::walk(&root, &old, 0, &cancel, &mut |_| {});
+                if !walked.finished {
+                    part = walked.records;
+                    break;
+                }
+                found.extend(walked.records);
+                done.push(root);
+            }
+            drop(old);
+            if !done.is_empty() {
+                send_and_save(&sender, &store, done, found);
+            }
+            let _ = store.keep(part);
+        });
+        self.keep_worker(worker);
     }
 
     fn open_usage(&mut self) {
@@ -412,6 +493,17 @@ impl App {
         }
     }
 
+    /// Lets sorting by size see counted folders.
+    fn resize(&mut self, sizes: Vec<(PathBuf, u64)>) {
+        let names = sizes.into_iter().filter_map(|(p, bytes)| Some((p.file_name()?.to_owned(), bytes)));
+        if self.browser.set_folder_sizes(names) {
+            // Rows moved under the pointer.
+            self.press = None;
+            self.last_click = None;
+            self.reveal_selection();
+        }
+    }
+
     /// Re-reads the folder once a burst of changes is over.
     fn folder_changed(&mut self) {
         if !self.watcher.as_ref().is_some_and(watch::Watcher::changed) || self.refresh_due {
@@ -478,6 +570,10 @@ impl App {
                     return;
                 }
                 self.changed();
+                if self.sizes_for.as_ref() != Some(&self.browser.dir) && !self.browser.loading() {
+                    self.sizes_for = Some(self.browser.dir.clone());
+                    self.show_known_sizes();
+                }
                 if self.name_next.is_some() && self.name_next == self.browser.selected_path() {
                     self.name_next = None;
                     self.start_rename();
@@ -517,13 +613,28 @@ impl App {
             }
             Message::Size(path, bytes, done) => {
                 // Late replies for a cancelled folder find no entry.
-                if let Some(size) = self.sizes.get_mut(&path) {
-                    *size = (bytes, done.is_some());
-                    self.dirty = true;
+                let Some(size) = self.sizes.get_mut(&path) else { return };
+                let asked = !size.done;
+                size.bytes = bytes;
+                self.dirty = true;
+                if let Some((counted, complete)) = done {
+                    (size.done, size.counted) = (true, counted);
+                    if asked && !complete {
+                        self.notice = Some(("Some files could not be read; the size is a minimum".into(), true));
+                    }
+                    self.resize(vec![(path, bytes)]);
                 }
-                if done == Some(false) {
-                    self.notice = Some(("Some files could not be read; the size is a minimum".into(), true));
+            }
+            Message::Known(known) => {
+                let here = |p: &Path| p.parent() == Some(self.browser.dir.as_path());
+                let known: Vec<_> = known.into_iter().filter(|(p, ..)| here(p)).collect();
+                for (path, bytes, counted) in &known {
+                    // One being counted right now is newer.
+                    let size = view::Size { bytes: *bytes, done: true, counted: *counted };
+                    self.sizes.entry(path.clone()).or_insert(size);
                 }
+                self.dirty = true;
+                self.resize(known.into_iter().map(|(p, bytes, _)| (p, bytes)).collect());
             }
         }
     }
@@ -588,6 +699,9 @@ impl App {
         let select = done.select.filter(here);
         self.stop_sizing();
         self.sizes.clear();
+        // Files were changed here: look again.
+        self.sizes_for = None;
+        self.checked.clear();
         self.browser.reload(select.and_then(|p| p.file_name().map(ToOwned::to_owned)));
         self.dirty = true;
         // Closing was waiting for this.
@@ -1041,6 +1155,59 @@ fn paste_files(
     done
 }
 
+/// Reports the finished size of each of `roots`, then caches all of it.
+fn send_and_save(sender: &Sender<Message>, store: &sizes::Store, roots: Vec<PathBuf>, found: sizes::Records) {
+    for root in &roots {
+        if let Some(r) = found.get(root) {
+            let _ = sender.send(Message::Size(root.clone(), r.total, Some((r.counted, r.complete))));
+        }
+    }
+    // Not being able to cache only costs a recount later.
+    let _ = store.save(&roots, found);
+    // SAFETY: only returns free heap pages to the kernel.
+    unsafe { libc::malloc_trim(0) };
+}
+
+fn on_mains() -> bool {
+    let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else { return true };
+    let mains: Vec<bool> = supplies
+        .flatten()
+        .filter(|s| std::fs::read_to_string(s.path().join("type")).is_ok_and(|t| t.trim() == "Mains"))
+        .map(|s| std::fs::read_to_string(s.path().join("online")).is_ok_and(|o| o.trim() == "1"))
+        .collect();
+    // A desktop may list no supply at all.
+    mains.is_empty() || mains.contains(&true)
+}
+
+/// Run by the idle manager: counts the cached folders again, without a window
+/// and out of everything else's way.
+fn recount(home: &Path) -> io::Result<()> {
+    if !on_mains() {
+        return Ok(());
+    }
+    // SAFETY: plain system calls on this process; failing only leaves the
+    // priority as it was.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+        // ioprio_set(IOPRIO_WHO_PROCESS, this one, the idle class).
+        libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+    }
+    // Asked to stop, it saves what it has listed and then leaves.
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        let handler = stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+    sizes::Store::new(home).recount(&STOP)
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
 /// `notes.txt`, or `3 items`.
 fn describe(paths: &[PathBuf]) -> String {
     match paths {
@@ -1323,6 +1490,9 @@ delegate_registry!(App);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--recount") {
+        return Ok(recount(&home)?);
+    }
     let start = std::env::args_os().nth(1).map_or_else(|| home.clone(), PathBuf::from);
     let mut start = std::fs::canonicalize(&start).unwrap_or(start);
     // Given a file, show it in its folder.
@@ -1397,6 +1567,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clip: None,
         colors: Palette::load(),
         places: places::load(&home),
+        store: sizes::Store::new(&home),
+        rechecking: Arc::default(),
+        sizes_for: None,
+        checked: HashMap::new(),
+        workers: Vec::new(),
         home,
         hits: view::Hits::default(),
         sizes: HashMap::new(),
@@ -1439,6 +1614,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if app.pool.is_some() && app.last_draw.elapsed() >= IDLE_RELEASE {
             app.release_buffers();
         }
+    }
+    // Let an unfinished count keep what it has listed.
+    app.sizing.store(true, Ordering::Relaxed);
+    app.rechecking.store(true, Ordering::Relaxed);
+    let workers = std::mem::take(&mut app.workers);
+    // The window goes at once; the saving need not be watched.
+    drop(app);
+    for worker in workers {
+        let _ = worker.join();
     }
     Ok(())
 }
