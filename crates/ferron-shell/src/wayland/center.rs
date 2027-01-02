@@ -848,7 +848,7 @@ impl Center {
                         len as u32,
                         [fg.r() as u8, fg.g() as u8, fg.b() as u8, opacity],
                     );
-                    for (i, p) in pixels.chunks_exact(4).enumerate() {
+                    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
                         if p[3] != 0 {
                             cv.blend_premul(
                                 px(x0) + i as i32 % len,
@@ -1013,8 +1013,10 @@ mod tests {
 
     #[test]
     fn dragging_swaps_moves_and_aligns() {
-        let mut layout = WidgetLayout::default();
-        layout.order = vec!["hidden-widget".into()];
+        let mut layout = WidgetLayout {
+            order: vec!["hidden-widget".into()],
+            ..WidgetLayout::default()
+        };
         let mut cards = vec![
             small("a-widget"),
             small("b-widget"),

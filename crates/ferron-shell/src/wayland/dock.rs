@@ -150,10 +150,10 @@ pub(super) fn watch_settings(
                     if name == crate::dynamic_island::FILE {
                         let _ = ai.send(Placement::load());
                     }
-                    if name == "widgets.json" {
-                        if let Ok(config) = super::widget_settings::Widgets::load() {
-                            let _ = widgets.send(config);
-                        }
+                    if name == "widgets.json"
+                        && let Ok(config) = super::widget_settings::Widgets::load()
+                    {
+                        let _ = widgets.send(config);
                     }
                     if Some(name) == status_path.file_name() {
                         match crate::bar::preferences::load() {
@@ -168,15 +168,11 @@ pub(super) fn watch_settings(
                     refresh |= name == "icon-theme.cache"
                         || name.as_encoded_bytes().ends_with(b".desktop");
                 }
-                if theme_changed {
-                    if let Some(changed) = saved_theme.reload() {
-                        let _ = theme.send(changed);
-                    }
+                if theme_changed && let Some(changed) = saved_theme.reload() {
+                    let _ = theme.send(changed);
                 }
-                if desktop_changed {
-                    if let Some(dir) = &desktop {
-                        let _ = files.send(super::desktop_files::scan(dir));
-                    }
+                if desktop_changed && let Some(dir) = &desktop {
+                    let _ = files.send(super::desktop_files::scan(dir));
                 }
                 if rewatch {
                     watch_apps(&watcher);
@@ -483,8 +479,6 @@ impl Apps {
             spawn_command("ferron-shell", &["--launcher", "--applications"]);
         } else if let Some(desktop_id) = &entry.desktop_id {
             spawn_application(desktop_id.clone());
-        } else {
-            return;
         }
     }
 
@@ -1035,14 +1029,12 @@ impl Dock {
         if self.closed || !self.configured || output <= 0 {
             return None;
         }
-        let Some(scale) = resolve_scale(
+        let scale = resolve_scale(
             self.viewport.is_some(),
             self.frac_scale.is_some(),
             self.preferred_scale,
             fallback_scale,
-        ) else {
-            return None;
-        };
+        )?;
         let now = Instant::now();
         if should_hide(
             self.settings.auto_hide,
@@ -1170,9 +1162,7 @@ impl Dock {
         ) {
             self.pool = SlotPool::new(new_len, shm).ok();
         }
-        let Some(pool) = self.pool.as_mut() else {
-            return None;
-        };
+        let pool = self.pool.as_mut()?;
         let Ok((buffer, bytes)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else {
             return None;
         };
@@ -1253,19 +1243,15 @@ impl Dock {
         if needs_exclusive_zone {
             self.layer.set_exclusive_zone(desired_exclusive_zone);
         }
-        if needs_viewport {
-            if let Some(v) = &self.viewport {
-                v.set_destination(effective_width, surface_height);
-            }
+        if needs_viewport && let Some(v) = &self.viewport {
+            v.set_destination(effective_width, surface_height);
         }
-        if needs_input {
-            if let Ok(region) = Region::new(compositor) {
-                for r in &input_rects {
-                    region.add(r.x, r.y, r.w, r.h);
-                }
-                surface.set_input_region(Some(region.wl_region()));
-                self.input_region_set = Some(input_rects);
+        if needs_input && let Ok(region) = Region::new(compositor) {
+            for r in &input_rects {
+                region.add(r.x, r.y, r.w, r.h);
             }
+            surface.set_input_region(Some(region.wl_region()));
+            self.input_region_set = Some(input_rects);
         }
         if needs_blur {
             if let Some(fx) = &self.fx {

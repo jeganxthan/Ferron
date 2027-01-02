@@ -91,6 +91,8 @@ fn start(command: &mut Command, missing: &str) -> Result<(u32, Option<std::proce
     Ok((id, output))
 }
 
+// A child is only removed once `try_wait` has reaped it.
+#[allow(clippy::zombie_processes)]
 fn finish(id: u32) -> bool {
     loop {
         {
@@ -441,7 +443,9 @@ fn listen(test: bool) -> Result<()> {
             return Err("The microphone is unavailable.".into());
         }
         let frame: Vec<i16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         let volume = level(&frame);

@@ -324,10 +324,10 @@ impl ShellApp {
                 bar.dirty = true;
             }
         }
-        if let Some(popup) = self.popup.as_mut() {
-            if popup.configured {
-                popup.dirty = true;
-            }
+        if let Some(popup) = self.popup.as_mut()
+            && popup.configured
+        {
+            popup.dirty = true;
         }
     }
 
@@ -718,24 +718,24 @@ impl ShellApp {
         {
             self.close_popup();
         }
-        if let Some(popup) = self.popup.as_mut() {
-            if popup.bar_id == bar_id {
-                popup.menu_index = menu_index;
-                popup.anchor_x = anchor_x;
-                popup.kind = kind;
-                popup.submenu_path.clear();
-                popup.hovered = None;
-                popup.w = width;
-                popup.h = height;
-                popup.density = density;
-                popup.dirty = true;
-                popup.drawn_hash = 0;
-                popup.layer.set_size(width as u32, height as u32);
-                popup.layer.set_margin(top_margin, 0, 0, anchor_x);
-                popup.layer.commit();
-                self.mark_all_dirty();
-                return;
-            }
+        if let Some(popup) = self.popup.as_mut()
+            && popup.bar_id == bar_id
+        {
+            popup.menu_index = menu_index;
+            popup.anchor_x = anchor_x;
+            popup.kind = kind;
+            popup.submenu_path.clear();
+            popup.hovered = None;
+            popup.w = width;
+            popup.h = height;
+            popup.density = density;
+            popup.dirty = true;
+            popup.drawn_hash = 0;
+            popup.layer.set_size(width as u32, height as u32);
+            popup.layer.set_margin(top_margin, 0, 0, anchor_x);
+            popup.layer.commit();
+            self.mark_all_dirty();
+            return;
         }
 
         self.close_popup();
@@ -1217,14 +1217,14 @@ impl ShellApp {
         popup.drawn_hash = hash;
 
         let surf = popup.layer.wl_surface();
-        if popup.kind == PopupKind::Center {
-            if let Ok(region) = Region::new(&self.compositor) {
-                // Keep the full drawer interactive so moving the pointer toward
-                // bottom actions ("Add Widgets…") cannot fall through to windows
-                // behind the drawer and trigger focus-change dismissal.
-                region.add(0, 0, popup.w, popup.h);
-                surf.set_input_region(Some(region.wl_region()));
-            }
+        if popup.kind == PopupKind::Center
+            && let Ok(region) = Region::new(&self.compositor)
+        {
+            // Keep the full drawer interactive so moving the pointer toward
+            // bottom actions ("Add Widgets…") cannot fall through to windows
+            // behind the drawer and trigger focus-change dismissal.
+            region.add(0, 0, popup.w, popup.h);
+            surf.set_input_region(Some(region.wl_region()));
         }
         if let Some(vp) = &popup.viewport {
             vp.set_destination(popup.w.max(1), popup.h.max(1));
@@ -1675,10 +1675,10 @@ pub fn run(
 
     loop_handle
         .insert_source(bluetooth_result_rx, |event, _, app| {
-            if let ChannelEvent::Msg(event) = event {
-                if app.quick.apply_bluetooth_event(event) {
-                    app.mark_all_dirty();
-                }
+            if let ChannelEvent::Msg(event) = event
+                && app.quick.apply_bluetooth_event(event)
+            {
+                app.mark_all_dirty();
             }
         })
         .expect("failed to insert Bluetooth result channel into calloop");
@@ -1805,11 +1805,11 @@ pub fn run(
 
     loop_handle
         .insert_source(theme_rx, |event, _, app| {
-            if let ChannelEvent::Msg(theme) = event {
-                if app.theme != theme {
-                    app.theme = theme;
-                    app.mark_all_dirty();
-                }
+            if let ChannelEvent::Msg(theme) = event
+                && app.theme != theme
+            {
+                app.theme = theme;
+                app.mark_all_dirty();
             }
         })
         .expect("failed to insert theme channel into calloop");
@@ -1979,21 +1979,21 @@ impl LayerShellHandler for ShellApp {
             island.configured = true;
             return;
         }
-        if let Some(popup) = self.popup.as_mut() {
-            if &popup.layer == layer {
-                let (w, h) = configure.new_size;
-                if w > 0 {
-                    popup.w = w as i32;
-                }
-                if h > 0 {
-                    popup.h = h as i32;
-                }
-                popup.configured = true;
-                popup.dirty = true;
-                popup.drawn_hash = 0;
-                popup.blur_set.clear();
-                return;
+        if let Some(popup) = self.popup.as_mut()
+            && &popup.layer == layer
+        {
+            let (w, h) = configure.new_size;
+            if w > 0 {
+                popup.w = w as i32;
             }
+            if h > 0 {
+                popup.h = h as i32;
+            }
+            popup.configured = true;
+            popup.dirty = true;
+            popup.drawn_hash = 0;
+            popup.blur_set.clear();
+            return;
         }
         if let Some(bar) = self.bars.values_mut().find(|b| &b.layer == layer) {
             let (w, h) = configure.new_size;
@@ -2053,15 +2053,15 @@ impl SeatHandler for ShellApp {
         _: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer {
-            if let Some(pointer) = self.pointer.take() {
-                pointer.release();
-            }
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
         }
-        if capability == Capability::Keyboard {
-            if let Some(keyboard) = self.keyboard.take() {
-                keyboard.release();
-            }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
         }
     }
 
@@ -2279,14 +2279,14 @@ impl PointerHandler for ShellApp {
                             self.bar_hovered = next_hovered;
                             self.mark_all_dirty();
                         }
-                        if let HoverTarget::Menu(idx) = next_hovered {
-                            if self.popup.as_ref().is_some_and(|p| {
+                        if let HoverTarget::Menu(idx) = next_hovered
+                            && self.popup.as_ref().is_some_and(|p| {
                                 p.bar_id == bar_id
                                     && p.kind != PopupKind::System
                                     && (p.kind != PopupKind::GlobalMenu || p.menu_index != idx)
-                            }) {
-                                self.open_or_switch_popup(bar_id, idx);
-                            }
+                            })
+                        {
+                            self.open_or_switch_popup(bar_id, idx);
                         }
                     }
                     PointerEventKind::Leave { .. } => {
@@ -2552,11 +2552,11 @@ impl PointerHandler for ShellApp {
                             }
                             eprintln!("Ferron: could not open Battery Settings");
                         });
-                    } else if let Some(popup) = self.popup.as_mut() {
-                        if popup.hovered.is_some() != hit {
-                            popup.hovered = hit.then_some(PopupHit::Item(0));
-                            popup.dirty = true;
-                        }
+                    } else if let Some(popup) = self.popup.as_mut()
+                        && popup.hovered.is_some() != hit
+                    {
+                        popup.hovered = hit.then_some(PopupHit::Item(0));
+                        popup.dirty = true;
                     }
                     continue;
                 }
@@ -2706,18 +2706,16 @@ impl PointerHandler for ShellApp {
                                     self.audio_devices.as_ref(),
                                 ),
                                 scale,
-                            ) {
-                                if self
-                                    .media_info
-                                    .as_ref()
-                                    .is_some_and(|info| info.is_active())
-                                    && self
-                                        .media_control_tx
-                                        .send(MediaRequest { control })
-                                        .is_err()
-                                {
-                                    eprintln!("Ferron media: control service is unavailable");
-                                }
+                            ) && self
+                                .media_info
+                                .as_ref()
+                                .is_some_and(|info| info.is_active())
+                                && self
+                                    .media_control_tx
+                                    .send(MediaRequest { control })
+                                    .is_err()
+                            {
+                                eprintln!("Ferron media: control service is unavailable");
                             }
                         }
                         PointerEventKind::Motion { .. } => {
@@ -2766,19 +2764,19 @@ impl PointerHandler for ShellApp {
                         has_back,
                         density,
                     );
-                    if let Some(p) = self.popup.as_mut() {
-                        if p.hovered != hit {
-                            p.hovered = hit;
-                            p.dirty = true;
-                        }
+                    if let Some(p) = self.popup.as_mut()
+                        && p.hovered != hit
+                    {
+                        p.hovered = hit;
+                        p.dirty = true;
                     }
                 }
                 PointerEventKind::Leave { .. } => {
-                    if let Some(p) = self.popup.as_mut() {
-                        if p.hovered.is_some() {
-                            p.hovered = None;
-                            p.dirty = true;
-                        }
+                    if let Some(p) = self.popup.as_mut()
+                        && p.hovered.is_some()
+                    {
+                        p.hovered = None;
+                        p.dirty = true;
                     }
                 }
                 PointerEventKind::Press {
@@ -2894,11 +2892,11 @@ impl Dispatch<WpFractionalScaleV1, ScaleTarget> for ShellApp {
             let s = (scale as f64) / 120.0;
             match *target {
                 ScaleTarget::Popup => {
-                    if let Some(popup) = app.popup.as_mut() {
-                        if (popup.scale - s).abs() > 1e-4 {
-                            popup.scale = s;
-                            popup.dirty = true;
-                        }
+                    if let Some(popup) = app.popup.as_mut()
+                        && (popup.scale - s).abs() > 1e-4
+                    {
+                        popup.scale = s;
+                        popup.dirty = true;
                     }
                 }
                 ScaleTarget::Island => {
@@ -2912,11 +2910,11 @@ impl Dispatch<WpFractionalScaleV1, ScaleTarget> for ShellApp {
                     }
                 }
                 ScaleTarget::Bar(bar_id) => {
-                    if let Some(bar) = app.bars.get_mut(&bar_id) {
-                        if (bar.scale - s).abs() > 1e-4 {
-                            bar.scale = s;
-                            bar.dirty = true;
-                        }
+                    if let Some(bar) = app.bars.get_mut(&bar_id)
+                        && (bar.scale - s).abs() > 1e-4
+                    {
+                        bar.scale = s;
+                        bar.dirty = true;
                     }
                 }
             }

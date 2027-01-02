@@ -400,10 +400,10 @@ impl ClipboardStore {
             .filter_map(|e| e.blob_file.as_deref())
             .collect();
         for rel in candidates {
-            if !referenced.contains(rel.as_str()) {
-                if let Some(path) = self.safe_blob_path(&rel) {
-                    let _ = fs::remove_file(path);
-                }
+            if !referenced.contains(rel.as_str())
+                && let Some(path) = self.safe_blob_path(&rel)
+            {
+                let _ = fs::remove_file(path);
             }
         }
     }
@@ -578,8 +578,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
-    for chunk in msg.chunks_exact(64) {
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
+    for chunk in msg.as_chunks::<64>().0 {
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for i in 16..64 {

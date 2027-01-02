@@ -141,7 +141,7 @@ impl ApplicationManager {
         }
 
         // Sort alphabetically for the launcher.
-        applications.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        applications.sort_by_key(|a| a.name.to_lowercase());
 
         // Remove duplicate desktop IDs.
         applications.dedup_by(|a, b| a.id == b.id);
@@ -268,6 +268,12 @@ impl ApplicationManager {
             None::<&gio::AppLaunchContext>,
         )
         .map_err(|error| format!("Failed to launch {desktop_id}: {error}"))
+    }
+}
+
+impl Default for ApplicationManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

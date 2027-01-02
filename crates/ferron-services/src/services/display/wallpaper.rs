@@ -300,18 +300,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 if !changed {
                     return Ok(PostAction::Continue);
                 }
-                if let Ok(config) = WallpaperConfig::load_saved() {
-                    if config.current != app.wallpaper_path {
-                        app.wallpaper_path = config.current;
-                        app.mark_all_dirty();
-                    }
+                if let Ok(config) = WallpaperConfig::load_saved()
+                    && config.current != app.wallpaper_path
+                {
+                    app.wallpaper_path = config.current;
+                    app.mark_all_dirty();
                 }
-                if let Ok(theme) = ThemeKind::load_saved() {
-                    if theme != app.theme {
-                        app.theme = theme;
-                        if app.wallpaper_path.is_none() {
-                            app.mark_all_dirty();
-                        }
+                if let Ok(theme) = ThemeKind::load_saved()
+                    && theme != app.theme
+                {
+                    app.theme = theme;
+                    if app.wallpaper_path.is_none() {
+                        app.mark_all_dirty();
                     }
                 }
                 Ok(PostAction::Continue)
@@ -485,8 +485,8 @@ pub fn rgba_to_argb_opaque(r: u8, g: u8, b: u8) -> u32 {
 
 fn fallback_color(theme: ThemeKind) -> u32 {
     match theme {
-        ThemeKind::Black => 0xFF18_1A_20,
-        ThemeKind::White => 0xFFE5_E9_F0,
+        ThemeKind::Black => 0xFF18_1A20,
+        ThemeKind::White => 0xFFE5_E9F0,
     }
 }
 
@@ -559,14 +559,14 @@ impl CompositorHandler for WallpaperApp {
             .surfaces
             .values_mut()
             .find(|s| s.layer.wl_surface() == wl_surface)
+            && surface.frac_scale.is_none()
+            && (surface.scale - scale).abs() > 1e-4
         {
-            if surface.frac_scale.is_none() && (surface.scale - scale).abs() > 1e-4 {
-                surface.scale = scale;
-                if surface.viewport.is_none() {
-                    surface.layer.wl_surface().set_buffer_scale(factor);
-                }
-                surface.dirty = true;
+            surface.scale = scale;
+            if surface.viewport.is_none() {
+                surface.layer.wl_surface().set_buffer_scale(factor);
             }
+            surface.dirty = true;
         }
     }
     fn transform_changed(
@@ -706,11 +706,11 @@ impl Dispatch<WpFractionalScaleV1, u32> for WallpaperApp {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             let s = (scale as f64) / 120.0;
-            if let Some(surface) = app.surfaces.get_mut(id) {
-                if (surface.scale - s).abs() > 1e-4 {
-                    surface.scale = s;
-                    surface.dirty = true;
-                }
+            if let Some(surface) = app.surfaces.get_mut(id)
+                && (surface.scale - s).abs() > 1e-4
+            {
+                surface.scale = s;
+                surface.dirty = true;
             }
         }
     }

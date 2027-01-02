@@ -1063,7 +1063,7 @@ impl ShellApp {
     }
 
     fn island_voice(&mut self, id: u64, event: Event) {
-        let spoken_answer = self.island_ai.voice.from_speech(id);
+        let spoken_answer = self.island_ai.voice.is_from_speech(id);
         let Some(event) = self.island_ai.voice.accept(id, event) else {
             return;
         };
@@ -1389,7 +1389,7 @@ impl ShellApp {
                 state,
                 (history, earlier),
                 island.focused,
-                &hint,
+                hint,
                 [voice.mic, !voice.muted],
                 &mut self.svgs,
                 scale as f32,

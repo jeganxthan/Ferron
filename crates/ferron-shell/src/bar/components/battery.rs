@@ -184,15 +184,15 @@ pub fn draw(
     {
         cv.blit_premul(start_x, icon_y, icon_sz, icon_sz, pixels);
     }
-    if let Some(charging_icon) = charging_icon {
-        if let Some(pixels) = svgs.get_or_render(
+    if let Some(charging_icon) = charging_icon
+        && let Some(pixels) = svgs.get_or_render(
             charging_icon,
             assets::svg_data(charging_icon),
             icon_sz as u32,
             icon_sz as u32,
-        ) {
-            cv.blit_premul(start_x, icon_y, icon_sz, icon_sz, pixels);
-        }
+        )
+    {
+        cv.blit_premul(start_x, icon_y, icon_sz, icon_sz, pixels);
     }
 
     let cap_h = fonts.cap_height(font_px);

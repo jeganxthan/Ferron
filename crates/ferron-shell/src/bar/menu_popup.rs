@@ -360,7 +360,7 @@ mod tests {
                 1.0,
                 theme,
             );
-            pixels[(height / 2 * width + width / 2) as usize]
+            pixels[height / 2 * width + width / 2]
         }
 
         let black = center_pixel(ThemeKind::Black);

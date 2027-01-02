@@ -1,5 +1,4 @@
 use super::{canonical_app_id, manager::executable};
-use gio::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::{

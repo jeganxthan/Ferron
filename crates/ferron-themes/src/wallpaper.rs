@@ -116,10 +116,10 @@ fn from_toml(value: &toml::Value) -> WallpaperConfig {
         }
     }
 
-    if let Some(cur) = &current {
-        if !wallpapers.contains(cur) {
-            wallpapers.insert(0, cur.clone());
-        }
+    if let Some(cur) = &current
+        && !wallpapers.contains(cur)
+    {
+        wallpapers.insert(0, cur.clone());
     }
 
     WallpaperConfig {

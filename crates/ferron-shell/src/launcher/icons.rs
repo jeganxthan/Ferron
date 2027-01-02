@@ -44,10 +44,10 @@ impl AppIconCache {
         let key = (desktop_id.to_owned(), size);
         if !self.rasterized.contains_key(&key) {
             let path = self.resolve_path(desktop_id, icon_names);
-            if let Some(path) = path {
-                if let Some(pixels) = rasterize_cover_icon(&path, size, radius) {
-                    self.rasterized.insert(key.clone(), Some(pixels));
-                }
+            if let Some(path) = path
+                && let Some(pixels) = rasterize_cover_icon(&path, size, radius)
+            {
+                self.rasterized.insert(key.clone(), Some(pixels));
             }
         }
         self.rasterized.get(&key).and_then(|opt| opt.as_deref())
@@ -111,7 +111,9 @@ pub(super) fn rasterize_cover_icon(path: &Path, size: u32, radius: f32) -> Optio
         };
         resized
             .as_raw()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|px| {
                 let a = px[3] as u32;
                 if a == 0 {
@@ -179,10 +181,10 @@ fn find_desktop_icon_name(desktop_id: &str) -> Option<String> {
     for base in xdg_data_dirs() {
         let apps = base.join("applications");
         for candidate in [apps.join(&file_name), apps.join(&subdir_rel)] {
-            if candidate.is_file() {
-                if let Some(icon) = parse_icon_from_desktop(&candidate) {
-                    return Some(icon);
-                }
+            if candidate.is_file()
+                && let Some(icon) = parse_icon_from_desktop(&candidate)
+            {
+                return Some(icon);
             }
         }
     }
@@ -201,12 +203,10 @@ fn parse_icon_from_desktop(path: &Path) -> Option<String> {
             in_desktop_entry = line == "[Desktop Entry]";
             continue;
         }
-        if in_desktop_entry {
-            if let Some(value) = line.strip_prefix("Icon=") {
-                let value = value.trim();
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
+        if in_desktop_entry && let Some(value) = line.strip_prefix("Icon=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
             }
         }
     }

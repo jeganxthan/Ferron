@@ -247,10 +247,8 @@ pub async fn start() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _ = tokio::time::timeout(Duration::from_secs(2), alerts_task).await;
 
     // Release the D-Bus name if still owned.
-    if !lost_name {
-        if let Err(error) = connection.release_name(SERVICE_NAME).await {
-            eprintln!("Ferron services: failed to release {SERVICE_NAME}: {error}");
-        }
+    if !lost_name && let Err(error) = connection.release_name(SERVICE_NAME).await {
+        eprintln!("Ferron services: failed to release {SERVICE_NAME}: {error}");
     }
 
     Ok(())

@@ -11,6 +11,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct Process {
     pub pid: u32,
+    #[allow(dead_code)] // Read by the tests.
     pub oom_score: i16,
 }
 
@@ -33,6 +34,7 @@ impl Process {
     /// Return true if the process is alive
     /// Could still return true if the process has exited but hasn't yet been reaped.
     /// TODO: would it be better to check for /proc/<PID>/ in here?
+    #[allow(dead_code)]
     pub fn is_alive_from_pid(pid: u32) -> bool {
         // Safety: `getpgid` is memory safe
         let group_id = unsafe { getpgid(pid as i32) };
@@ -40,6 +42,7 @@ impl Process {
         group_id > 0
     }
 
+    #[allow(dead_code)]
     pub fn is_alive(&self) -> bool {
         Self::is_alive_from_pid(self.pid)
     }
@@ -128,7 +131,6 @@ mod tests {
     //
     // The reason we don't use `procfs` directly is
     // because our implementation is considerably leaner.
-    use procfs;
 
     // Returns the Process representing the
     // process of the caller test

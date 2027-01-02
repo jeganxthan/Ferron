@@ -400,10 +400,10 @@ fn run_worker(
                 };
                 if result.is_ok() {
                     record_launch(&mut usage, &item.id);
-                    if let Some(path) = &usage_path {
-                        if let Err(error) = save_usage(path, &usage) {
-                            eprintln!("Ferron Launcher: could not save launcher usage: {error}");
-                        }
+                    if let Some(path) = &usage_path
+                        && let Err(error) = save_usage(path, &usage)
+                    {
+                        eprintln!("Ferron Launcher: could not save launcher usage: {error}");
                     }
                 }
                 let _ = updates_tx.send(SearchUpdate::LaunchResult(result));
@@ -492,7 +492,7 @@ fn match_priority(entry: &IndexedEntry, query: &str) -> u8 {
         return 50;
     }
 
-    let executable = normalize(&executable_name(&item.executable));
+    let executable = normalize(executable_name(&item.executable));
     let id = normalize(item.id.trim_end_matches(".desktop"));
     let description = normalize(&item.subtitle);
     let keywords = item
@@ -561,14 +561,14 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn display_path(path: &Path, home: Option<&Path>) -> String {
-    if let Some(home) = home {
-        if let Ok(rel) = path.strip_prefix(home) {
-            let rel_str = rel.to_string_lossy();
-            if rel_str.is_empty() {
-                return "~".to_owned();
-            }
-            return format!("~/{rel_str}");
+    if let Some(home) = home
+        && let Ok(rel) = path.strip_prefix(home)
+    {
+        let rel_str = rel.to_string_lossy();
+        if rel_str.is_empty() {
+            return "~".to_owned();
         }
+        return format!("~/{rel_str}");
     }
     path.to_string_lossy().into_owned()
 }

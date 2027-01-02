@@ -261,7 +261,7 @@ mod tests {
         let disabled = DockSettings::parse("enabled = false\n").unwrap();
         assert!(!disabled.enabled);
         let serialized = format!("enabled = {}\n", disabled.enabled);
-        assert_eq!(DockSettings::parse(&serialized).unwrap().enabled, false);
+        assert!(!DockSettings::parse(&serialized).unwrap().enabled);
         assert!(DockSettings::parse("enabled = maybe\n").is_err());
     }
 

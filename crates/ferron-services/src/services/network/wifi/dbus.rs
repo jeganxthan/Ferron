@@ -115,7 +115,7 @@ impl WifiService {
             .manager
             .connected_wifi_qr()
             .await
-            .map_err(|error| zbus::fdo::Error::Failed(error))?;
+            .map_err(zbus::fdo::Error::Failed)?;
 
         Ok((info.password.unwrap_or_default(), info.qr_payload))
     }

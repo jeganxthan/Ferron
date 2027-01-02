@@ -46,6 +46,12 @@ impl BatteryManager {
     }
 }
 
+impl Default for BatteryManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 async fn system_batteries(connection: &Connection) -> zbus::Result<Vec<OwnedObjectPath>> {
     let upower = Proxy::new(connection, UPOWER_SERVICE, UPOWER_PATH, UPOWER_INTERFACE).await?;
     let devices: Vec<OwnedObjectPath> = upower.call("EnumerateDevices", &()).await?;

@@ -830,7 +830,7 @@ mod tests {
                 label,
                 status,
             );
-            assert!(pixels.iter().any(|&p| p == 0xff000000));
+            assert!(pixels.contains(&0xff000000));
             if let Ok(dir) = std::env::var("FERRON_PANEL_PREVIEW") {
                 image::RgbaImage::from_fn(320, 60, |x, y| {
                     let [a, r, g, b] = pixels[(y * 1120 + x + 400) as usize].to_be_bytes();

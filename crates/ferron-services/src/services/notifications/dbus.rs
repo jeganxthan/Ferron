@@ -236,7 +236,11 @@ impl Notifications {
             })
             .or_else(|| Some(icon::resolve(&app_icon, &app_name)));
         let label = label.to_owned();
-        let default_action = actions.chunks_exact(2).any(|pair| pair[0] == "default");
+        let default_action = actions
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|pair| pair[0] == "default");
 
         let id = {
             let mut store = self.store.lock().unwrap();

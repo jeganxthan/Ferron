@@ -29,7 +29,7 @@ pub(super) struct Pending {
 }
 
 /// Removes the first of some whole words from the start. Both texts have the same length.
-fn eat<'a>(text: &mut &'a str, words: &[&str]) -> bool {
+fn eat(text: &mut &str, words: &[&str]) -> bool {
     let trimmed = text.trim_start();
     let found = words.iter().find(|w| {
         trimmed

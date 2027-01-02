@@ -1058,7 +1058,7 @@ impl Chat {
                 })
                 .collect();
             if matches.is_empty() {
-                matches = live::kind(&all, &[key.clone()]);
+                matches = live::kind(&all, std::slice::from_ref(&key));
             }
             // Words that an app lists for its search are only good enough for a suggestion.
             if matches.is_empty() {

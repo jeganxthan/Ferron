@@ -235,8 +235,10 @@ mod tests {
 
     #[test]
     fn next_id_for_reuses_ids_in_items_or_history() {
-        let mut store = Store::default();
-        store.keep_history = true;
+        let mut store = Store {
+            keep_history: true,
+            ..Store::default()
+        };
 
         let popup_id = store.next_id_for(0);
         store.replace(notification(popup_id, "popup"));
@@ -258,8 +260,10 @@ mod tests {
 
     #[test]
     fn dismiss_popup_removes_only_from_items() {
-        let mut store = Store::default();
-        store.keep_history = true;
+        let mut store = Store {
+            keep_history: true,
+            ..Store::default()
+        };
         let item = notification(7, "hello");
         store.replace(item);
         store.remember("App", false);

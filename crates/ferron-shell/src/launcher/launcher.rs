@@ -480,28 +480,28 @@ pub fn draw(
                 }
 
                 if let Some(cb) = clipboard.as_mut() {
-                    if let Some(&entry_idx) = cb.filtered.get(item_index) {
-                        if let Some(entry) = cb.entries.get(entry_idx) {
-                            draw_clipboard_row(
-                                cv,
-                                fonts,
-                                svg,
-                                cb.thumbnails,
-                                theme,
-                                entry,
-                                item_index,
-                                selected,
-                                cb.hovered_hit,
-                                cb.now_secs,
-                                Rect::new(row_x, row_y, row_width, row_height),
-                                name_font,
-                                subtitle_font,
-                                text_color,
-                                muted_color,
-                                hits,
-                                scale,
-                            );
-                        }
+                    if let Some(&entry_idx) = cb.filtered.get(item_index)
+                        && let Some(entry) = cb.entries.get(entry_idx)
+                    {
+                        draw_clipboard_row(
+                            cv,
+                            fonts,
+                            svg,
+                            cb.thumbnails,
+                            theme,
+                            entry,
+                            item_index,
+                            selected,
+                            cb.hovered_hit,
+                            cb.now_secs,
+                            Rect::new(row_x, row_y, row_width, row_height),
+                            name_font,
+                            subtitle_font,
+                            text_color,
+                            muted_color,
+                            hits,
+                            scale,
+                        );
                     }
                     continue;
                 }

@@ -224,7 +224,7 @@ impl Voice {
         self.playing
     }
 
-    pub fn from_speech(&self, id: u64) -> bool {
+    pub fn is_from_speech(&self, id: u64) -> bool {
         self.speaking.as_ref().is_some_and(|p| p.id == id)
     }
 

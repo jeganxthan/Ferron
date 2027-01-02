@@ -165,7 +165,9 @@ fn render_svg_argb_premul_fit(svg: &[u8], w: u32, h: u32, cover: bool) -> Option
     // tiny_skia stores premultiplied RGBA bytes; convert to premultiplied ARGB u32 for wl_shm.
     let out = pixmap
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|px| {
             let r = px[0] as u32;
             let g = px[1] as u32;

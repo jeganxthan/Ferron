@@ -219,10 +219,10 @@ impl ClipboardDaemon {
                 if !aborted && !payload.is_empty() {
                     match kind {
                         ClipboardKind::Text => {
-                            if let Ok(text) = String::from_utf8(payload) {
-                                if let Err(err) = daemon.store.insert_text(&text, &store_mime) {
-                                    eprintln!("ferron-clipboard: skipped text entry: {err}");
-                                }
+                            if let Ok(text) = String::from_utf8(payload)
+                                && let Err(err) = daemon.store.insert_text(&text, &store_mime)
+                            {
+                                eprintln!("ferron-clipboard: skipped text entry: {err}");
                             }
                         }
                         ClipboardKind::Image => {
@@ -446,11 +446,9 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for ClipboardDaemon {
                     daemon.cancel_active_transfer();
                 }
             }
-            ext_data_control_device_v1::Event::PrimarySelection { id } => {
-                if let Some(offer) = id {
-                    daemon.pending_offers.remove(&offer.id());
-                    offer.destroy();
-                }
+            ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
+                daemon.pending_offers.remove(&offer.id());
+                offer.destroy();
             }
             ext_data_control_device_v1::Event::Finished => {
                 daemon.finished = true;
@@ -469,12 +467,11 @@ impl Dispatch<ExtDataControlOfferV1, ()> for ClipboardDaemon {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            if let Some(mimes) = daemon.pending_offers.get_mut(&offer.id()) {
-                if mimes.len() < MAX_OFFERED_MIMES {
-                    mimes.push(mime_type);
-                }
-            }
+        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some(mimes) = daemon.pending_offers.get_mut(&offer.id())
+            && mimes.len() < MAX_OFFERED_MIMES
+        {
+            mimes.push(mime_type);
         }
     }
 }

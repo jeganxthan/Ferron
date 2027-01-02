@@ -125,6 +125,7 @@ pub fn download(id: &str) -> Option<&'static Download> {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Engine {
     pub local: String,
     /// What the user calls the custom API.
@@ -135,20 +136,6 @@ pub struct Engine {
     /// Only used for speaking.
     pub voice: String,
     pub has_key: bool,
-}
-
-impl Default for Engine {
-    fn default() -> Self {
-        Self {
-            local: String::new(),
-            name: String::new(),
-            custom: false,
-            endpoint: String::new(),
-            model: String::new(),
-            voice: String::new(),
-            has_key: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

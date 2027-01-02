@@ -495,10 +495,10 @@ pub fn draw(
     const EYE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
         <path d="M1.5 12Q12 -4 22.5 12Q12 28 1.5 12Z" fill="none" stroke="white" stroke-width="2"/>
         <circle cx="12" cy="12" r="3.5" fill="white"/></svg>"#;
-    if eye.w > 0 {
-        if let Some(pixels) = svgs.get_or_render("agent-eye", EYE, eye.w as u32, eye.h as u32) {
-            cv.blit_premul(eye.x, eye.y, eye.w, eye.h, pixels);
-        }
+    if eye.w > 0
+        && let Some(pixels) = svgs.get_or_render("agent-eye", EYE, eye.w as u32, eye.h as u32)
+    {
+        cv.blit_premul(eye.x, eye.y, eye.w, eye.h, pixels);
     }
     let draw_extensions = |cv: &mut Canvas<'_>, tint: bool| {
         for (id, slot) in &extensions {

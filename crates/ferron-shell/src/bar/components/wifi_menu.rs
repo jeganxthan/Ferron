@@ -165,7 +165,7 @@ fn partition_networks(wifi: Option<&WifiInfo>) -> (Vec<MenuRow>, Vec<MenuRow>) {
         .iter()
         .filter(|n| !n.ssid.is_empty() && connected_ssid != Some(n.ssid.as_str()))
         .collect();
-    sorted.sort_by(|a, b| b.strength.cmp(&a.strength));
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.strength));
 
     for network in sorted {
         if seen.iter().any(|row| row.ssid == network.ssid) {
