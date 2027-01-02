@@ -3,7 +3,7 @@ use super::*;
 use ferron_ui::font::Face;
 
 /// Space beside the answer. The input keeps its own margin for the blob.
-const SIDE: f32 = 24.;
+pub(super) const SIDE: f32 = 24.;
 pub(super) const TEXT_WIDTH: i32 = (OPEN_WIDTH - 2. * SIDE) as i32;
 /// The answer scrolls once it is taller than this.
 pub(super) const MAX_VIEW: f32 = 320.;
@@ -102,9 +102,9 @@ impl Layout {
     }
 
     /// Returns the card whose Copy button is at this point of the surface.
-    pub fn copy_at(&self, scroll: f32, (x, y): (f64, f64)) -> Option<usize> {
+    pub fn copy_at(&self, scroll: f32, offset: f32, (x, y): (f64, f64)) -> Option<usize> {
         let right = (WIDTH as f32 + OPEN_WIDTH) / 2. - SIDE;
-        let (x, y) = (x as f32, y as f32 - INPUT_HEIGHT);
+        let (x, y) = (x as f32, y as f32 - offset);
         if !(right - COPY_WIDTH..right).contains(&x) || !(0.0..self.view()).contains(&y) {
             return None;
         }
@@ -253,9 +253,18 @@ fn list_item(line: &str) -> (Option<String>, &str) {
     }
 }
 
+/// Whether the star in front of `rest` starts slanted text, unlike the one in "2 * 3".
+fn opens(before: &[(Style, char)], rest: &str) -> bool {
+    let inner = &rest[1..];
+    before.last().is_none_or(|(_, ch)| !ch.is_alphanumeric())
+        && inner.find('*').is_some_and(|end| {
+            end > 0 && !inner[..end].starts_with(' ') && !inner[..end].ends_with(' ')
+        })
+}
+
 /// Removes the Markdown marks and keeps what they mean.
 fn styled(text: &str, title: bool) -> Vec<(Style, char)> {
-    let (mut bold, mut inline) = (false, false);
+    let (mut bold, mut inline, mut italic) = (false, false, false);
     let mut chars = Vec::new();
     let mut rest = text.trim();
     while let Some(ch) = rest.chars().next() {
@@ -265,6 +274,9 @@ fn styled(text: &str, title: bool) -> Vec<(Style, char)> {
             bold = !bold;
             rest = &rest[2..];
             continue;
+        } else if !inline && ch == '*' && (italic || opens(&chars, rest)) {
+            // Slanted text is shown like the rest, without its marks.
+            italic = !italic;
         } else {
             let style = match (inline, bold || title) {
                 (true, _) => Style::Inline,
@@ -343,6 +355,8 @@ pub(super) fn layout(fonts: &mut Fonts, text: &str, width: i32) -> Layout {
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
     pub scroll: f32,
+    /// Where the answer starts.
+    pub top: f32,
     pub copied: Option<usize>,
     pub hover: Option<usize>,
 }
@@ -360,16 +374,10 @@ pub(super) fn draw(
     shown: f32,
     s: f32,
 ) {
-    let offset = (INPUT_HEIGHT * s).round() as i32;
-    let end = ((INPUT_HEIGHT + height) * s).floor().min(cv.h as f32) as i32;
-    if layout.rows.is_empty() || end <= offset || shown <= 0. {
+    if layout.rows.is_empty() || shown <= 0. {
         return;
     }
-    // A canvas of its own cuts off everything that is scrolled away.
-    let stride = cv.w;
-    let scale = cv.scale;
-    let pixels = &mut cv.buf[(offset * stride) as usize..(end * stride) as usize];
-    let mut cv = Canvas::with_scale(pixels, stride, end - offset, scale);
+    let Some(mut cv) = window(cv, state.top, height, s) else { return };
     let cv = &mut cv;
     let at = |v: f32| (v * s).round() as i32;
     let x0 = (left + SIDE * s).round() as i32;
@@ -463,20 +471,37 @@ pub(super) fn draw(
     }
 
     // The bar waits until the island has its full height.
-    if layout.hidden() > 0. && height > layout.view() - 10. {
-        let view = layout.view();
-        let track = view - 24.;
-        let size = (track * view / layout.height).max(24.);
-        let y = 8. + (track - size) * state.scroll / layout.hidden();
-        let bar = Rect::new(x0 + width + at(10.), at(y), at(3.), at(size));
-        cv.fill_rounded_rect(bar, 1.5 * s, white(0.28));
+    if height > layout.view() - 10. {
+        scrollbar(cv, x0 + width + at(10.), layout.view(), layout.height, state.scroll, s);
     }
     // Separates the question from the answer.
     cv.fill_rect(Rect::new(x0, 0, width, s.round().max(1.) as i32), white(0.09));
 }
 
+/// A canvas of its own, which cuts off everything that is scrolled away.
+pub(super) fn window<'a>(cv: &'a mut Canvas<'_>, top: f32, height: f32, s: f32) -> Option<Canvas<'a>> {
+    let offset = (top * s).round() as i32;
+    let end = ((top + height) * s).floor().min(cv.h as f32) as i32;
+    let (stride, scale) = (cv.w, cv.scale);
+    (end > offset).then(|| {
+        let pixels = &mut cv.buf[(offset * stride) as usize..(end * stride) as usize];
+        Canvas::with_scale(pixels, stride, end - offset, scale)
+    })
+}
+
+pub(super) fn scrollbar(cv: &mut Canvas<'_>, x: i32, view: f32, total: f32, scroll: f32, s: f32) {
+    if total <= view {
+        return;
+    }
+    let at = |v: f32| (v * s).round() as i32;
+    let track = view - 24.;
+    let size = (track * view / total).max(24.);
+    let y = 8. + (track - size) * scroll / (total - view);
+    cv.fill_rounded_rect(Rect::new(x, at(y), at(3.), at(size)), 1.5 * s, Color::rgba(255, 255, 255, 71));
+}
+
 /// Darkens `size` rows towards black. The island is black, so this looks like fading out.
-fn fade(cv: &mut Canvas<'_>, edge: i32, size: f32, up: bool) {
+pub(super) fn fade(cv: &mut Canvas<'_>, edge: i32, size: f32, up: bool) {
     for i in 0..(size.ceil() as i32).min(cv.h) {
         let keep = (i as f32 + 0.5) / size;
         let keep = (keep * keep * (3. - 2. * keep)).clamp(0., 1.);
@@ -507,48 +532,55 @@ pub(super) fn copy(text: String) -> std::sync::mpsc::Receiver<bool> {
     rx
 }
 
+/// What the closed island is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Status {
+    Busy,
+    Ready,
+    Speaking,
+}
+
 pub(super) fn compact(
     cv: &mut Canvas<'_>,
     fonts: &mut Fonts,
     view: &View,
     s: f32,
     label: &str,
-    ready: bool,
+    status: Status,
 ) {
     let center = WIDTH as f32 * s / 2.;
     let w = view.width.value * s;
     let h = view.height.value * s;
     body(cv, center, w, h, 12. * s);
     let left = center - w / 2.;
+    let ready = status == Status::Ready;
     blob(cv, left + 19. * s, h / 2., 7. * s, 1., view, ready);
     let px = (13. * s).round() as u16;
     let baseline = (h / 2. + fonts.cap_height(px) / 2.).round() as i32;
-    fonts.draw(
-        cv,
-        (left + 35. * s) as i32,
-        baseline,
-        px,
-        if ready {
-            Color::rgb(129, 239, 182)
-        } else {
-            Color::WHITE
-        },
-        label,
-    );
-    if !ready {
-        for i in 0..3 {
-            let a = 0.55 + 0.4 * (view.phase * 2.4 - i as f32).sin();
-            cv.fill_rounded_rect(
-                Rect::new(
-                    (left + w - (28. - 6. * i as f32) * s) as i32,
-                    (h / 2. - 1.5 * s) as i32,
-                    (3. * s).round() as i32,
-                    (3. * s).round() as i32,
-                ),
-                1.5 * s,
-                Color::rgba(255, 255, 255, (255. * a) as u8),
-            );
-        }
+    let color = if ready { Color::rgb(129, 239, 182) } else { Color::WHITE };
+    fonts.draw(cv, (left + 35. * s) as i32, baseline, px, color, label);
+    let bars = match status {
+        Status::Ready => 0,
+        Status::Busy => 3,
+        Status::Speaking => 4,
+    };
+    for i in 0..bars {
+        // Dots while thinking, a small sound wave while speaking.
+        let wave = (view.phase * if status == Status::Speaking { 6.5 } else { 2.4 } - i as f32 * 1.3).sin();
+        let (height, alpha) = match status {
+            Status::Speaking => (3. + 4.5 * (1. + wave) * (0.5 + view.energy).min(1.), 0.9),
+            _ => (3., 0.55 + 0.4 * wave),
+        };
+        cv.fill_rounded_rect(
+            Rect::new(
+                (left + w - (10. + 6. * (bars - i) as f32) * s) as i32,
+                (h / 2. - height * s / 2.).round() as i32,
+                (3. * s).round() as i32,
+                (height * s).round() as i32,
+            ),
+            1.5 * s,
+            Color::rgba(255, 255, 255, (255. * alpha) as u8),
+        );
     }
 }
 
@@ -592,6 +624,7 @@ mod tests {
             (out.rows.iter().map(Row::text).collect::<Vec<_>>().join("|"), out.cards.len())
         };
         assert_eq!(text("2 ** 3 is 8"), ("2 ** 3 is 8".into(), 0));
+        assert_eq!(text("*Dune* is due, 2 * 3 * 4"), ("Dune is due, 2 * 3 * 4".into(), 0));
         assert_eq!(text("a ` b"), ("a ` b".into(), 0));
         // Cut off in the middle of a block.
         assert_eq!(text("Run:\n```bash\nls -l"), ("Run:|ls -l".into(), 1));
@@ -612,13 +645,13 @@ mod tests {
         let x = ((WIDTH as f32 + OPEN_WIDTH) / 2. - SIDE - 30.) as f64;
         let y = |y: f32| (INPUT_HEIGHT + y) as f64;
         let card = &out.cards[0];
-        assert_eq!(out.copy_at(0., (x, y(card.top + 10.))), Some(0));
+        assert_eq!(out.copy_at(0., INPUT_HEIGHT, (x, y(card.top + 10.))), Some(0));
         // Pinned to the top while the code scrolls below it.
-        assert_eq!(out.copy_at(card.top + 60., (x, y(10.))), Some(0));
-        assert_eq!(out.copy_at(card.top + 60., (x, y(60.))), None);
-        assert_eq!(out.copy_at(0., (200., y(card.top + 10.))), None);
+        assert_eq!(out.copy_at(card.top + 60., INPUT_HEIGHT, (x, y(10.))), Some(0));
+        assert_eq!(out.copy_at(card.top + 60., INPUT_HEIGHT, (x, y(60.))), None);
+        assert_eq!(out.copy_at(0., INPUT_HEIGHT, (200., y(card.top + 10.))), None);
         let end = out.hidden();
-        assert_eq!(out.copy_at(end, (x, y(out.cards[1].top - end + 10.))), Some(1));
+        assert_eq!(out.copy_at(end, INPUT_HEIGHT, (x, y(out.cards[1].top - end + 10.))), Some(1));
         assert_eq!(out.cards[0].code, raw);
         let limit = TEXT_WIDTH - CARD_PAD as i32;
         for row in &out.rows {
@@ -629,16 +662,18 @@ mod tests {
 
     #[test]
     fn compact_states() {
-        for (ready, label, w) in [(false, "Searching", 140.), (true, "Reply ready", 120.)] {
+        for (status, label, w) in [(Status::Busy, "Searching", 140.), (Status::Ready, "Reply ready", 120.), (Status::Speaking, "Speaking", 140.)] {
             let mut pixels = vec![0; 1120 * 60];
-            let view = View::still((w, 28.));
+            let mut view = View::still((w, 28.));
+            view.phase = 1.;
+            view.energy = 0.6;
             compact(
                 &mut Canvas::with_scale(&mut pixels, 1120, 60, 2.),
                 &mut Fonts::new(),
                 &view,
                 2.,
                 label,
-                ready,
+                status,
             );
             assert!(pixels.iter().any(|&p| p == 0xff000000));
             if let Ok(dir) = std::env::var("FERRON_PANEL_PREVIEW") {
@@ -646,7 +681,7 @@ mod tests {
                     let [a, r, g, b] = pixels[(y * 1120 + x + 400) as usize].to_be_bytes();
                     image::Rgba([r, g, b, a])
                 })
-                .save(PathBuf::from(dir).join(format!("{ready}.png")))
+                .save(PathBuf::from(dir).join(format!("{status:?}.png")))
                 .unwrap();
             }
         }

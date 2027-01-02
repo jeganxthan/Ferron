@@ -12,11 +12,16 @@ pub struct Reply {
     pub error: String,
     pub items: Vec<Item>,
     pub skip: bool,
+    /// The items have texts that should be summarized.
+    pub summarize: bool,
 }
 #[derive(Deserialize)]
+#[allow(dead_code)] // Settings only shows accounts.
 pub struct Item {
     pub title: String,
     pub detail: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 pub fn request(

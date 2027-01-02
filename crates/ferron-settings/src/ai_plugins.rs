@@ -94,23 +94,22 @@ struct Form {
     id: String,
     values: BTreeMap<String, Zeroizing<String>>,
     selections: BTreeMap<String, String>,
-    account: String,
-    selected: String,
-    reply: Option<Reply>,
     confirm: bool,
-    ready: bool,
 }
 enum Event {
     Catalog(Vec<Plugin>, bool),
     Installed(String),
     Removed,
-    Response(Reply),
+    /// The signed-in account of every installed plugin, or why it is unknown.
+    Accounts(BTreeMap<String, Result<String>>),
+    Connected(Reply),
 }
 pub struct Plugins {
     browsing: bool,
     available: Vec<Plugin>,
     active: Vec<Plugin>,
     form: Form,
+    accounts: Option<BTreeMap<String, Result<String>>>,
     pending: Option<Job<Event>>,
     status: String,
     offline: bool,
@@ -122,6 +121,7 @@ impl Default for Plugins {
             available: vec![],
             active: installed(),
             form: Form::default(),
+            accounts: None,
             pending: None,
             status: String::new(),
             offline: false,
@@ -135,25 +135,47 @@ impl Plugins {
             catalog().map(|(list, offline)| Event::Catalog(list, offline))
         }));
     }
-    fn run(&mut self, p: &Plugin, action: &str) {
-        let plugin = p.clone();
-        let action = action.to_owned();
-        let values = std::mem::take(&mut self.form.values);
-        self.form.confirm = false;
-        self.form.reply = None;
-        self.status = "Working…".into();
+    fn check_accounts(&mut self) {
+        let active = self.active.clone();
         self.pending = Some(ai::spawn(move || {
-            let fields: BTreeMap<_, _> = values.iter().map(|(k, v)| (k, v.as_str())).collect();
-            request(&plugin, &action, &fields, "").map(Event::Response)
+            let accounts = active.iter().map(|p| {
+                let account = request(p, "status", &(), "").and_then(|r| {
+                    if r.error.is_empty() { Ok(r.account) } else { Err("Unlock Ferron Passwords to see the account.") }
+                });
+                (p.id.clone(), account)
+            });
+            Ok(Event::Accounts(accounts.collect()))
         }));
     }
-    fn manage(&mut self, p: &Plugin) {
-        self.form = Form {
-            id: p.id.clone(),
-            selected: p.actions[0].0.clone(),
-            ..Default::default()
-        };
-        self.run(p, "status");
+    fn sign_in(&mut self, p: &Plugin) {
+        let plugin = p.clone();
+        let values = std::mem::take(&mut self.form.values);
+        self.status = format!("Connecting {}…", p.name);
+        self.pending = Some(ai::spawn(move || {
+            let fields: BTreeMap<_, _> = values.iter().map(|(k, v)| (k, v.as_str())).collect();
+            request(&plugin, "connect", &fields, "").map(Event::Connected)
+        }));
+    }
+    /// Deletes the saved account first, so no password is left behind.
+    fn remove(&mut self, p: &Plugin) {
+        let plugin = p.clone();
+        self.status = format!("Removing {}…", p.name);
+        self.pending = Some(ai::spawn(move || {
+            let gone = match request(&plugin, "disconnect", &(), "") {
+                Ok(reply) => reply.error.is_empty(),
+                // A broken plugin cannot delete its own account.
+                Err(_) => std::process::Command::new("secret-tool")
+                    .args(["clear", "application", "ferron-ai-plugin", "plugin", &plugin.id])
+                    .status()
+                    .is_ok_and(|status| status.success()),
+            };
+            if !gone {
+                return Err("Unlock Ferron Passwords, then remove the plugin again.");
+            }
+            fs::remove_file(plugin.manifest()?).map_err(|_| "Cannot remove plugin.")?;
+            let _ = fs::remove_file(plugin.program()?);
+            Ok(Event::Removed)
+        }));
     }
     fn update(&mut self) {
         let Some(event) = ai::poll(&mut self.pending) else {
@@ -168,28 +190,31 @@ impl Plugins {
             }
             Ok(Event::Installed(id)) => {
                 self.active = installed();
+                self.accounts = None;
                 self.browsing = false;
-                if let Some(p) = self.active.iter().find(|p| p.id == id).cloned() {
-                    self.manage(&p);
-                }
+                self.form = Form { id, ..Default::default() };
             }
             Ok(Event::Removed) => {
                 self.active = installed();
+                self.accounts = None;
                 self.form = Form::default();
             }
-            Ok(Event::Response(r)) => {
+            Ok(Event::Accounts(accounts)) => self.accounts = Some(accounts),
+            Ok(Event::Connected(r)) => {
                 if !r.error.is_empty() {
                     self.status = r.error;
                     return;
                 }
-                self.form.ready = true;
-                self.form.account = r.account.clone();
-                self.form.reply = Some(r);
+                self.accounts.get_or_insert_default().insert(self.form.id.clone(), Ok(r.account));
+                self.form = Form::default();
             }
         }
     }
     pub fn show(&mut self, ui: &mut Ui<'_>) -> bool {
         self.update();
+        if self.accounts.is_none() && self.pending.is_none() {
+            self.check_accounts();
+        }
         let busy = self.pending.is_some();
         ui.key("ai-plugins", |ui| {
             if self.browsing {
@@ -262,48 +287,7 @@ impl Plugins {
                 });
                 for p in self.active.clone() {
                     ui.key(&p.id, |ui| {
-                        ui.card().w_fill().gap(10).children(|ui| {
-                            let open = self.form.id == p.id;
-                            header(ui, &p, |ui| {
-                                if open && !self.form.account.is_empty() {
-                                    ui.text("Connected").muted().text_sm();
-                                }
-                                if ui
-                                    .button(if open { "Done" } else { "Manage" })
-                                    .disabled(busy)
-                                    .clicked()
-                                {
-                                    if open {
-                                        self.form = Form::default();
-                                        self.status.clear();
-                                    } else {
-                                        self.manage(&p);
-                                    }
-                                }
-                            });
-                            if self.form.id == p.id && self.pending.is_none() {
-                                if !self.form.ready {
-                                    if ui.button("Retry").clicked() {
-                                        self.run(&p, "status");
-                                    }
-                                } else if self.form.account.is_empty() {
-                                    self.connect(ui, &p);
-                                } else {
-                                    self.connected(ui, &p);
-                                }
-                                if let Some(r) = &self.form.reply {
-                                    if !r.message.is_empty() {
-                                        ui.text(&r.message).text_sm().muted();
-                                    }
-                                    for item in &r.items {
-                                        ui.text(&item.title).text_sm();
-                                        ui.text(&item.detail).muted().text_sm();
-                                    }
-                                }
-                            } else {
-                                ui.text(&p.description).muted().text_sm();
-                            }
-                        })
+                        ui.card().w_fill().gap(10).children(|ui| self.card(ui, &p, busy))
                     });
                 }
             }
@@ -364,49 +348,62 @@ impl Plugins {
         }
         ui.text(&p.hint).muted().text_sm();
         ui.row().gap(8).children(|ui| {
-            if ui.button("Connect").primary().disabled(!valid).clicked() {
-                self.run(p, "connect");
+            if ui.button("Cancel").clicked() {
+                self.form = Form::default();
+                self.status.clear();
             }
-            if ui.button("Remove plugin").clicked() {
-                let plugin = p.clone();
-                self.pending = Some(ai::spawn(move || {
-                    let r = request(&plugin, "status", &(), "")?;
-                    if !r.account.is_empty() || !r.error.is_empty() {
-                        return Err("Disconnect the account first.");
-                    }
-                    fs::remove_file(plugin.manifest()?).map_err(|_| "Cannot remove plugin.")?;
-                    let _ = fs::remove_file(plugin.program()?);
-                    Ok(Event::Removed)
-                }));
+            if ui.button("Connect").primary().disabled(!valid).clicked() {
+                self.sign_in(p);
             }
         });
     }
-    fn connected(&mut self, ui: &mut Ui<'_>, p: &Plugin) {
-        ui.text(&self.form.account);
-        ui.text(format!("Try “{}”", p.example)).muted().text_sm();
-        ui.row().w_fill().items_center().gap(8).children(|ui| {
-            let old = self.form.selected.clone();
-            ui.select(&mut self.form.selected, &p.actions).w_fill();
-            if old != self.form.selected {
-                self.form.reply = None;
+    fn card(&mut self, ui: &mut Ui<'_>, p: &Plugin, busy: bool) {
+        let account = self.accounts.as_ref().and_then(|a| a.get(&p.id)).cloned();
+        let signed_in = matches!(&account, Some(Ok(a)) if !a.is_empty());
+        let missing = matches!(&account, Some(Ok(a)) if a.is_empty());
+        let open = self.form.id == p.id;
+        header(ui, p, |ui| {
+            ui.text("Installed").muted().text_sm();
+            if missing && !open && ui.button("Connect").primary().disabled(busy).clicked() {
+                self.form = Form { id: p.id.clone(), ..Default::default() };
             }
-            if ui.button(&p.button).primary().clicked() {
-                self.run(p, &self.form.selected.clone());
+            if !(open && self.form.confirm) && ui.button("Remove").disabled(busy).clicked() {
+                self.form = Form { id: p.id.clone(), confirm: true, ..Default::default() };
             }
         });
-        if self.form.confirm {
-            ui.text("Remove this connection from Ferron Passwords?")
+        if open && self.form.confirm {
+            ui.text(format!("Remove {}? This also deletes its saved account from Ferron Passwords.", p.name))
                 .text_sm();
             ui.row().gap(8).children(|ui| {
-                if ui.button("Cancel").clicked() {
-                    self.form.confirm = false;
+                if ui.button("Cancel").disabled(busy).clicked() {
+                    self.form = Form::default();
                 }
-                if ui.button("Disconnect account").clicked() {
-                    self.run(p, "disconnect");
+                if ui.button(format!("Remove {}", p.name)).danger().disabled(busy).clicked() {
+                    self.remove(p);
                 }
             });
-        } else if ui.button("Disconnect").clicked() {
-            self.form.confirm = true;
+            return;
+        }
+        match &account {
+            Some(Ok(account)) if signed_in => {
+                ui.text(format!("Connected as {account}")).text_sm();
+                ui.text(format!("Ask the Dynamic Island: “{}”", p.example)).muted().text_sm();
+            }
+            Some(Ok(_)) if open && !busy => self.connect(ui, p),
+            Some(Ok(_)) => {
+                ui.text("Connect an account to use it.").muted().text_sm();
+            }
+            Some(Err(error)) => {
+                ui.row().items_center().w_fill().gap(8).children(|ui| {
+                    ui.text(error).muted().text_sm().w_fill();
+                    if ui.button("Retry").disabled(busy).clicked() {
+                        self.accounts = None;
+                    }
+                });
+            }
+            None => {
+                ui.text(&p.description).muted().text_sm();
+            }
         }
     }
 }
@@ -434,6 +431,49 @@ mod tests {
     use super::*;
     fn entry(id: &str) -> serde_json::Value {
         serde_json::json!({"id":id,"name":"Example","version":"1","description":"Example integration","icon":"globe","example":"show example","hint":"","fields":[],"actions":[["list","List"]],"button":"Run","triggers":["example"],"files":{(target()):{"size":10,"sha256":"a".repeat(64)}}})
+    }
+    struct Page(Plugins);
+    impl cpui::App for Page {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().w_fill().p(16).gap(12).children(|ui| {
+                self.0.show(ui);
+            });
+        }
+    }
+    /// Set FERRON_PANEL_PREVIEW to a directory to look at the cards.
+    #[test]
+    fn installed_plugin_shows_its_account_and_never_its_content() {
+        for (name, account, confirm) in [
+            ("connected", Ok("you@example.org"), false),
+            ("remove", Ok("you@example.org"), true),
+            ("new", Ok(""), false),
+            ("locked", Err("Unlock Ferron Passwords to see the account."), false),
+        ] {
+            let mut plugin: Plugin = serde_json::from_value(entry("sample")).unwrap();
+            plugin.name = "Mail".into();
+            plugin.icon = "mail".into();
+            let mut plugins = Plugins { active: vec![plugin], ..Default::default() };
+            plugins.active.truncate(1);
+            plugins.accounts = Some([("sample".into(), account.map(str::to_owned))].into());
+            if confirm {
+                plugins.form = Form { id: "sample".into(), confirm, ..Default::default() };
+            }
+            let mut page = Page(plugins);
+            let mut target = cpui::Offscreen::new(640., 260., 1.5).unwrap();
+            let mut ctx = cpui::Context::new(cpui::Theme::dark());
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut page);
+            }
+            // Looking at a card starts no plugin.
+            assert!(page.0.pending.is_none());
+            if let Ok(dir) = env::var("FERRON_PANEL_PREVIEW") {
+                let mut image = b"P6 960 390 255\n".to_vec();
+                for pixel in &target.snapshot().pixels {
+                    image.extend(&pixel.to_be_bytes()[1..]);
+                }
+                fs::write(PathBuf::from(dir).join(format!("plugin-{name}.ppm")), image).unwrap();
+            }
+        }
     }
     #[test]
     fn catalog_supports_new_plugins_and_rejects_duplicate_or_unsafe_entries() {

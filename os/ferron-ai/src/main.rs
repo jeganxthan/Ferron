@@ -13,6 +13,7 @@ mod providers;
 mod riva;
 mod search;
 mod voice;
+mod duck;
 mod voice_config;
 use ferron_ai::{Action, Desktop, Ferron, Mode, Result, dispatch};
 use serde_json::{Value, json};

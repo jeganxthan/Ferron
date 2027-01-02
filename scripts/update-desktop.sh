@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Refresh the shell and Settings without reinstalling the desktop session.
 # Pass --ai-preview to show Ferron AI outside Ferron OS. It also installs ferron-ai
-# and adds the Super+Alt shortcut to your Ferron config if it is missing.
+# and adds the Super+Alt and Super+Alt+Space shortcuts to your Ferron config if missing.
 # The choice is remembered in ~/.config/ferron/ai-preview. Delete that file to undo it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -46,24 +46,31 @@ install -m755 "${binaries[@]}" "$bin/"
 if $preview; then install -d "$(dirname "$marker")"; touch "$marker"; fi
 systemctl --user restart ferron-shell.service
 
-# Add the shortcut last. Shells without --island would start a second desktop.
+# Add shortcuts last. Shells without --island would start a second desktop.
+# Arguments: the shell option, a readable name and the line for the binds section.
 add_shortcut() {
+    local option=$1 name=$2 bind=$3
     local config="${XDG_CONFIG_HOME:-$HOME/.config}/ferron/config.kdl" new
     [[ -f "$config" ]] || return 0
     # Done already, or moved to another key by hand.
-    if grep -- '"--island"' "$config" | grep -qv '^ *Ctrl+Alt '; then return 0; fi
+    if grep -- "\"$option\"" "$config" | grep -qv '^ *Ctrl+Alt '; then return 0; fi
     new=$(mktemp)
-    awk -v bind="    Super+Alt hotkey-overlay-title=\"Ask Ferron AI\" { release { spawn \"$bin/ferron-shell\" \"--island\"; }; }" \
+    awk -v bind="    $bind" \
         '/^ *Ctrl\+Alt .*"--island"/ { next } { print } /^binds[ \t]*\{[ \t]*$/ && !done { print bind; done = 1 }' "$config" >"$new"
-    if grep -q -- '"--island"' "$new" && ferron validate -c "$new" >/dev/null 2>&1; then
+    if grep -q -- "\"$option\"" "$new" && ferron validate -c "$new" >/dev/null 2>&1; then
         # Keep the oldest backup.
         [[ -e "$config.before-island" ]] || cp -p "$config" "$config.before-island"
         cat "$new" >"$config"
-        echo "Added the Super+Alt shortcut. Backup: $config.before-island"
+        echo "Added the $name shortcut. Backup: $config.before-island"
     else
-        echo "Could not add the Super+Alt shortcut. Add it to $config yourself." >&2
+        echo "Could not add the $name shortcut. Add it to $config yourself." >&2
     fi
     rm -f "$new"
 }
-if $preview; then add_shortcut; fi
+if $preview; then
+    add_shortcut --island Super+Alt \
+        "Super+Alt hotkey-overlay-title=\"Ask Ferron AI\" { release { spawn \"$bin/ferron-shell\" \"--island\"; }; }"
+    add_shortcut --island-speak Super+Alt+Space \
+        "Super+Alt+Space repeat=false hotkey-overlay-title=\"Hear or Stop Ferron AI\" { spawn \"$bin/ferron-shell\" \"--island-speak\"; }"
+fi
 echo "Updated Ferron Shell and Settings. Close and reopen Settings to load the new version."

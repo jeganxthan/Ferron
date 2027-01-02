@@ -51,6 +51,10 @@ pub(super) struct Voice {
     next: u64,
     listening: Option<Program>,
     speaking: Option<Program>,
+    /// The voice for an answer that arrived while the island was closed. It waits for `play`.
+    held: Option<(u64, Program)>,
+    /// The answer that is being read.
+    subject: Option<u64>,
     /// Whether the answer is audible, not just being prepared.
     playing: bool,
     pub mic: bool,
@@ -66,6 +70,8 @@ impl Voice {
             next: 0,
             listening: None,
             speaking: None,
+            held: None,
+            subject: None,
             playing: false,
             // The microphone always starts off after login.
             mic: false,
@@ -75,11 +81,11 @@ impl Voice {
         }
     }
 
-    fn start(&mut self, command: &str) -> Option<Program> {
+    fn start(&mut self, command: &[&str]) -> Option<Program> {
         self.next += 1;
         let id = self.next;
         let child = Command::new(program())
-            .arg(command)
+            .args(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -111,23 +117,59 @@ impl Voice {
     pub fn listen(&mut self) {
         if self.listening.is_none() {
             self.transcribing = false;
-            self.listening = self.start("listen");
+            self.listening = self.start(&["listen"]);
         }
     }
 
-    pub fn speak(&mut self, text: &str) {
+    fn start_voice(&mut self, text: &str, command: &[&str]) -> Option<Program> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let mut program = self.start(command)?;
+        let mut line = serde_json::to_string(text).ok()?;
+        line.push('\n');
+        program.input.write_all(line.as_bytes()).ok()?;
+        Some(program)
+    }
+
+    /// Reads a new answer aloud unless the volume is muted.
+    pub fn announce(&mut self, id: u64, text: &str) {
+        self.silence();
+        if !self.muted {
+            self.speak(id, text);
+        }
+    }
+
+    /// Loads the voice for an answer without playing it.
+    pub fn prepare(&mut self, id: u64, text: &str) {
+        self.silence();
+        if !self.muted {
+            self.held = self.start_voice(text, &["speak", "--hold"]).map(|program| (id, program));
+        }
+    }
+
+    /// Reads an answer because the user asked for it, even if the volume is muted.
+    pub fn speak(&mut self, id: u64, text: &str) {
         self.stop_speaking();
-        if self.muted || text.trim().is_empty() {
-            return;
-        }
-        if let Some(mut program) = self.start("speak")
-            && let Ok(mut line) = serde_json::to_string(text)
-        {
-            line.push('\n');
-            if program.input.write_all(line.as_bytes()).is_ok() {
-                self.speaking = Some(program);
-            }
-        }
+        let held = self.held.take().filter(|(held, _)| *held == id).map(|(_, program)| program);
+        self.speaking = held
+            .and_then(|mut program| program.input.write_all(b"play\n").is_ok().then_some(program))
+            .or_else(|| self.start_voice(text, &["speak"]));
+        self.subject = self.speaking.is_some().then_some(id);
+    }
+
+    /// Stops the voice and forgets a prepared one.
+    pub fn silence(&mut self) {
+        self.stop_speaking();
+        self.held = None;
+    }
+
+    pub fn speaking(&self) -> bool {
+        self.speaking.is_some()
+    }
+
+    pub fn subject(&self) -> Option<u64> {
+        self.subject
     }
 
     /// Sends what was said so far without waiting for a pause.
@@ -153,6 +195,7 @@ impl Voice {
     pub fn stop_speaking(&mut self) {
         self.playing = false;
         self.speaking = None;
+        self.subject = None;
     }
 
     pub fn listening(&self) -> bool {
@@ -171,6 +214,13 @@ impl Voice {
     pub fn accept(&mut self, id: u64, event: Event) -> Option<Event> {
         let listening = self.listening.as_ref().is_some_and(|p| p.id == id);
         let speaking = self.speaking.as_ref().is_some_and(|p| p.id == id);
+        if self.held.as_ref().is_some_and(|(_, p)| p.id == id) {
+            // Nobody asked to hear it yet, so a failure can wait for the next try.
+            if matches!(event, Event::Error(_) | Event::Done) {
+                self.held = None;
+            }
+            return None;
+        }
         // A program that could not start was never stored.
         let failed = id == self.next && matches!(event, Event::Error(_));
         if !listening && !speaking && !failed {
@@ -221,7 +271,9 @@ mod tests {
         let (tx, _rx) = channel::channel();
         let mut voice = Voice::new(tx);
         voice.muted = true;
-        voice.speak("Hello");
+        voice.announce(1, "Hello");
+        voice.prepare(1, "Hello");
+        assert!(voice.held.is_none() && voice.subject().is_none());
         assert!(voice.speaking.is_none() && voice.next == 0, "muted answers must not start a program");
         // Late results of a stopped program are dropped.
         voice.next = 4;

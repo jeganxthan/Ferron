@@ -188,7 +188,18 @@ history. Ask “Which model are you using?” to check the selected route.
 The island has a microphone and a volume button. `ferron-ai listen` waits for one
 sentence and prints its text. `ferron-ai speak` reads a JSON string from standard
 input and says it. Both stop as soon as their standard input closes, which the shell
-does when the island closes, the microphone turns off or the volume is muted.
+does when the microphone or the voice is turned off.
+
+Super+Alt+Space reads the newest answer aloud and stops it again. It works while the
+island is closed, which then shows a small sound wave. An answer that arrives while the
+island is closed is prepared with `ferron-ai speak --hold`, which waits for the line
+`play`, so the voice starts at once. Closing the island does not stop the voice. While
+Ferron speaks, other playing streams are turned down with PipeWire soft volumes, which apps
+and WirePlumber do not remember (`src/duck.rs`). `ferron-ai volume-restore` repairs them if
+Ferron was killed in the middle of a sentence. The shell runs it when it starts.
+
+The clock button shows the last 50 answers. They stay in the memory of the shell and are
+gone after logging out. Desktop commands are left out.
 
 Choose models under Speech to text and Text to speech in Ferron AI settings. Local
 models use sherpa-onnx, downloaded to `~/.local/lib/ferron/speech` with the first
@@ -276,6 +287,6 @@ Regenerate the self-contained Colab notebook with `python3 -B os/ferron-ai/train
 
 Open Settings → Ferron AI → Browse plugins. Settings fetches the GitHub Actions catalog from https://ferronos.github.io/ferron-ai-plugin/v2/catalog.json and verifies each downloaded program against its advertised size and SHA-256. The last catalog and fetched artifacts are cached under `$XDG_CACHE_HOME/ferron/ai-plugins/v2`. For development, point `FERRON_AI_CATALOG_DIR` at the plugin repository's generated public/v2 directory.
 
-Installed plugins appear on the main Ferron AI page. Their manifests in `$XDG_DATA_HOME/ferron/ai-plugins/installed` describe connection fields, actions and query triggers. Plugins run with user privileges. Only install from a trusted catalog.
+Installed plugins appear on the main Ferron AI page. Their manifests in `$XDG_DATA_HOME/ferron/ai-plugins/installed` describe connection fields, actions and query triggers. A reply with `"summarize": true` has a `text` per item, which goes to the reasoning model in a separate conversation. “Summarize them” after a plugin answer repeats its question as a summary. Spoken answers go to the chosen speech model. Remove deletes the saved account first. Plugins run with user privileges. Only install from a trusted catalog.
 
 Mail uses an app password with TLS IMAP on port 993 and stores the account in Ferron Passwords. Ask “Check my important emails” or “How many unread emails do I have?”. Mail replies bypass the reasoning provider and speech output.

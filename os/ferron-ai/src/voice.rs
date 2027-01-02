@@ -5,6 +5,7 @@
 use crate::{
     config,
     conversation::api_key,
+    duck,
     providers,
     voice_config::{self as voices, Engine, Kind},
 };
@@ -55,6 +56,7 @@ fn stop() -> ! {
         let _ = child.wait();
     }
     let _ = fs::remove_dir_all(scratch());
+    duck::restore();
     std::process::exit(0)
 }
 
@@ -433,9 +435,24 @@ fn listen(test: bool) -> Result<()> {
 
 /// Leaves out what sounds bad when read aloud.
 fn spoken(text: &str) -> String {
+    // Code is not meant to be read aloud. Lists need a short stop after every line.
+    let prose: String = text.split("```").step_by(2).collect::<Vec<_>>().join("\n");
+    let lines: Vec<_> = prose
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['-', '•', '*', '#', ' ']))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let text: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let open = i + 1 < lines.len() && !l.trim_end_matches(['*', '`']).ends_with(['.', '!', '?', ':', ';', ',']);
+            format!("{l}{} ", if open { "." } else { "" })
+        })
+        .collect();
     text.split_whitespace()
         .filter(|w| !w.contains("://"))
-        .map(|w| w.replace(['*', '`', '#', '_', '|', '“', '”', '"'], " "))
+        .map(|w| w.replace(['*', '∗', '`', '#', '_', '|', '“', '”', '"'], " "))
         .collect::<Vec<_>>()
         .join(" ")
         .split_whitespace()
@@ -485,15 +502,21 @@ fn synthesize(engine: &Engine, text: &str, file: &Path) -> Result<()> {
     }
 }
 
-/// Reads one JSON string from standard input and says it.
-fn speak(test: bool) -> Result<()> {
+/// Reads one JSON string from standard input and says it. With `hold`, the voice is prepared
+/// right away but waits for the line `play`.
+fn speak(test: bool, hold: bool) -> Result<()> {
     let engine = engine(Kind::Speak, test)?;
     check(Kind::Speak, &engine)?;
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line).map_err(|_| "Invalid request.")?;
     let text: String = serde_json::from_str(&line).map_err(|_| "Invalid request.")?;
-    thread::spawn(|| {
-        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+    let (play, wait) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(std::result::Result::ok) {
+            if line == "play" {
+                let _ = play.send(());
+            }
+        }
         stop()
     });
     let dir = prepare()?;
@@ -509,8 +532,13 @@ fn speak(test: bool) -> Result<()> {
             }
         }
     });
-    for file in rx {
+    for (i, file) in rx.into_iter().enumerate() {
         let file = file?;
+        if hold && i == 0 {
+            emit(json!({"ready": true}));
+            let _ = wait.recv();
+        }
+        duck::lower();
         emit(json!({"speaking": true}));
         let (id, _) = start(
             Command::new("pw-play").arg(&file).stdout(Stdio::null()).stderr(Stdio::null()),
@@ -611,14 +639,20 @@ pub fn run(args: &[&str]) -> bool {
     let started = Instant::now();
     let result = match args {
         ["listen"] => listen(false),
-        ["speak"] => speak(false),
+        ["speak"] => speak(false, false),
+        ["speak", "--hold"] => speak(false, true),
+        ["volume-restore"] => {
+            duck::recover();
+            return true;
+        }
         // Settings tries a model before saving it.
         ["listen", "--test"] => listen(true),
-        ["speak", "--test"] => speak(true),
+        ["speak", "--test"] => speak(true, false),
         ["voice-install", id] => install(id),
         _ => return false,
     };
     let _ = fs::remove_dir_all(scratch());
+    duck::restore();
     if let Err(error) = result {
         emit(json!({"error": error, "after": started.elapsed().as_millis() as u64}));
         std::process::exit(1);
@@ -678,6 +712,10 @@ mod tests {
         assert_eq!(
             spoken("**Rust** is `fast`.\nSee https://rust-lang.org now, #43"),
             "Rust is fast . See now, 43"
+        );
+        assert_eq!(
+            spoken("You have 2.\n- **Ann** — Hi\n- **Bo** — Lunch?\n```sh\nrm x\n```\nDone"),
+            "You have 2. Ann — Hi. Bo — Lunch? Done"
         );
         let parts = sentences("Firefox is open. Rust is fast. It is safe too. And one more.");
         assert_eq!(parts[0], "Firefox is open.");

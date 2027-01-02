@@ -6,7 +6,7 @@ mod dock;
 mod dock_settings;
 mod mirror;
 mod island;
-pub use island::toggle as toggle_island;
+pub use island::{speak as speak_answer, toggle as toggle_island};
 mod osd;
 mod theme_watch;
 mod wallpaper;

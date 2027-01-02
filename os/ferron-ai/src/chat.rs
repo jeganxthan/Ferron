@@ -110,6 +110,7 @@ struct Chat {
     choices: Vec<(String, bool)>,
     pending_scan: Option<((crate::config::Config, bool), String)>,
     conversation: crate::conversation::Conversation,
+    plugins: crate::plugins::Plugins,
 }
 
 fn matches_app(app: &str, w: &Target) -> bool {
@@ -455,7 +456,7 @@ impl Chat {
 
     /// Answers a finished text. Commands that already ran are not repeated.
     fn answer(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
-        if let Some(reply) = crate::plugins::answer(text) {
+        if let Some(reply) = self.plugins.answer(text) {
             self.started.clear();
             self.pending_scan = None;
             self.choices.clear();
