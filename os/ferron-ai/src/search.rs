@@ -104,7 +104,10 @@ fn body(request: reqwest::blocking::RequestBuilder) -> Result<String, String> {
         .map_err(|_| "Could not reach the search service. Check your internet connection.")?;
     let status = response.status();
     if matches!(status.as_u16(), 401 | 403 | 422) {
-        return Err("The search service refused the key. Check Web search in the Ferron AI settings.".into());
+        return Err(
+            "The search service refused the key. Check Web search in the Ferron AI settings."
+                .into(),
+        );
     }
     if matches!(status.as_u16(), 402 | 429 | 432) {
         return Err("The search service reached its limit. Try again later.".into());
@@ -126,15 +129,21 @@ struct Page {
 }
 
 fn bing(client: &Client, q: &str) -> Result<Vec<Hit>, String> {
-    let request = client
-        .get("https://www.bing.com/search")
-        .query(&[("format", "rss"), ("adlt", "strict"), ("q", q)]);
+    let request = client.get("https://www.bing.com/search").query(&[
+        ("format", "rss"),
+        ("adlt", "strict"),
+        ("q", q),
+    ]);
     rss(&body(request)?)
 }
 
 fn wikipedia(client: &Client, q: &str) -> Result<Vec<Hit>, String> {
     let request = client.get("https://en.wikipedia.org/w/api.php").query(&[
-        ("action", "query"), ("list", "search"), ("format", "json"), ("srlimit", "6"), ("srsearch", q),
+        ("action", "query"),
+        ("list", "search"),
+        ("format", "json"),
+        ("srlimit", "6"),
+        ("srsearch", q),
     ]);
     let found: serde_json::Value =
         serde_json::from_str(&body(request)?).map_err(|_| "Wikipedia returned no results.")?;
@@ -147,7 +156,10 @@ fn wikipedia(client: &Client, q: &str) -> Result<Vec<Hit>, String> {
             let title = hit["title"].as_str()?;
             Some(Hit {
                 title: format!("{title} - Wikipedia"),
-                url: format!("https://en.wikipedia.org/wiki/{}", title.replace(' ', "_").replace('?', "%3F")),
+                url: format!(
+                    "https://en.wikipedia.org/wiki/{}",
+                    title.replace(' ', "_").replace('?', "%3F")
+                ),
                 content: plain(hit["snippet"].as_str().unwrap_or_default()),
             })
         })
@@ -166,7 +178,15 @@ fn plain(html: &str) -> String {
             _ => {}
         }
     }
-    for (entity, text) in [("&quot;", "\""), ("&#039;", "'"), ("&#x27;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&amp;", "&")] {
+    for (entity, text) in [
+        ("&quot;", "\""),
+        ("&#039;", "'"),
+        ("&#x27;", "'"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&nbsp;", " "),
+        ("&amp;", "&"),
+    ] {
         out = out.replace(entity, text);
     }
     out
@@ -183,8 +203,14 @@ fn service(client: &Client, service: &Service, q: &str) -> Result<Vec<Hit>, Stri
         let request = client
             .get(service.endpoint)
             .header("X-Subscription-Token", key)
-            .query(&[("count", "8"), ("safesearch", "strict"), ("text_decorations", "false"), ("q", q)]);
-        let found: Brave = serde_json::from_str(&body(request)?).map_err(|_| "Brave Search sent an unknown answer.")?;
+            .query(&[
+                ("count", "8"),
+                ("safesearch", "strict"),
+                ("text_decorations", "false"),
+                ("q", q),
+            ]);
+        let found: Brave = serde_json::from_str(&body(request)?)
+            .map_err(|_| "Brave Search sent an unknown answer.")?;
         let mut hits = found.web.map(|w| w.results).unwrap_or_default();
         for hit in &mut hits {
             hit.content = plain(&hit.content);
@@ -195,28 +221,56 @@ fn service(client: &Client, service: &Service, q: &str) -> Result<Vec<Hit>, Stri
         .post(service.endpoint)
         .bearer_auth(key)
         .json(&serde_json::json!({"query": q, "max_results": 8}));
-    Ok(serde_json::from_str::<Page>(&body(request)?).map_err(|_| "Tavily sent an unknown answer.")?.results)
+    Ok(serde_json::from_str::<Page>(&body(request)?)
+        .map_err(|_| "Tavily sent an unknown answer.")?
+        .results)
 }
 
 /// Pages for adults are never shown.
 fn adult(hit: &Hit) -> bool {
-    let host = Url::parse(&hit.url).ok().and_then(|u| u.host_str().map(str::to_lowercase)).unwrap_or_default();
+    let host = Url::parse(&hit.url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+        .unwrap_or_default();
     let text = format!("{} {}", hit.title, hit.content).to_lowercase();
     let word = |w: &str| text.split(|c: char| !c.is_alphanumeric()).any(|t| t == w);
-    [".xxx", ".porn", ".sex", ".adult", ".sexy"].iter().any(|end| host.ends_with(end))
-        || ["porn", "xvideo", "xnxx", "xhamster", "hentai", "xxx", "redtube", "sexvideo", "sextube", "onlyfans", "chaturbate", "brazzers"]
-            .iter()
-            .any(|w| host.contains(w))
-        || ["porn", "porno", "xxx", "hentai", "milf", "blowjob", "chudai", "nsfw", "camgirls"].iter().any(|w| word(w))
-        || word("sex") && ["video", "videos", "clips", "tube", "cam", "nude", "naked"].iter().any(|w| word(w))
+    [".xxx", ".porn", ".sex", ".adult", ".sexy"]
+        .iter()
+        .any(|end| host.ends_with(end))
+        || [
+            "porn",
+            "xvideo",
+            "xnxx",
+            "xhamster",
+            "hentai",
+            "xxx",
+            "redtube",
+            "sexvideo",
+            "sextube",
+            "onlyfans",
+            "chaturbate",
+            "brazzers",
+        ]
+        .iter()
+        .any(|w| host.contains(w))
+        || [
+            "porn", "porno", "xxx", "hentai", "milf", "blowjob", "chudai", "nsfw", "camgirls",
+        ]
+        .iter()
+        .any(|w| word(w))
+        || word("sex")
+            && ["video", "videos", "clips", "tube", "cam", "nude", "naked"]
+                .iter()
+                .any(|w| word(w))
 }
 
 /// Whether a page is about the search. Bing often answers programs with unrelated pages.
 fn relevant(q: &str, hit: &Hit) -> bool {
     let small = [
-        "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are", "was", "were", "be", "do", "does",
-        "did", "how", "what", "who", "when", "where", "why", "which", "with", "from", "about", "my", "me", "i", "it", "this",
-        "that", "please", "latest", "best", "new", "find", "show", "tell", "can", "you",
+        "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "is", "are", "was",
+        "were", "be", "do", "does", "did", "how", "what", "who", "when", "where", "why", "which",
+        "with", "from", "about", "my", "me", "i", "it", "this", "that", "please", "latest", "best",
+        "new", "find", "show", "tell", "can", "you",
     ];
     let lower = q.to_lowercase();
     let words: Vec<&str> = lower
@@ -238,14 +292,20 @@ fn relevant(q: &str, hit: &Hit) -> bool {
             tokens.iter().any(|t| t.starts_with(&start)) || length >= 5 && text.contains(&start)
         })
         .count();
-    let needed = if words.len() <= 2 { words.len() } else { (words.len() * 2).div_ceil(3) };
+    let needed = if words.len() <= 2 {
+        words.len()
+    } else {
+        (words.len() * 2).div_ceil(3)
+    };
     found >= needed
 }
 
 /// Searches without a key. Only pages that fit are kept.
 fn free(client: &Client, q: &str) -> Result<(Vec<Hit>, String), String> {
     let fitting = |q: &str, hits: Vec<Hit>| -> Vec<Hit> {
-        hits.into_iter().filter(|h| !adult(h) && relevant(q, h)).collect()
+        hits.into_iter()
+            .filter(|h| !adult(h) && relevant(q, h))
+            .collect()
     };
     let mut used = q.to_owned();
     let mut clearer = q.to_owned();
@@ -254,7 +314,9 @@ fn free(client: &Client, q: &str) -> Result<(Vec<Hit>, String), String> {
     let found = first.unwrap_or_default();
     let word = dropped(q, &found);
     let mut hits = fitting(q, found);
-    if hits.len() < 2 && let Some(word) = word {
+    if hits.len() < 2
+        && let Some(word) = word
+    {
         let better = insist(q, &word);
         let plain = better.replace('"', "");
         let again = fitting(&plain, bing(client, &better).unwrap_or_default());
@@ -270,7 +332,10 @@ fn free(client: &Client, q: &str) -> Result<(Vec<Hit>, String), String> {
             Ok(more) => hits.extend(fitting(&clearer, more).into_iter().filter(|h| {
                 let title = h.title.trim_end_matches(" - Wikipedia").to_lowercase();
                 clearer.to_lowercase().split_whitespace().any(|w| {
-                    w.chars().count() > 3 && title.split(|c: char| !c.is_alphanumeric()).any(|t| t == w || t.trim_end_matches('s') == w)
+                    w.chars().count() > 3
+                        && title
+                            .split(|c: char| !c.is_alphanumeric())
+                            .any(|t| t == w || t.trim_end_matches('s') == w)
                 })
             })),
             Err(error) if hits.is_empty() => return Err(offline.unwrap_or(error)),
@@ -295,9 +360,11 @@ fn dropped(q: &str, hits: &[Hit]) -> Option<String> {
         .take(3)
         .map(|h| format!("{} {} {} ", h.title, h.url, h.content).to_lowercase())
         .collect();
-    words
-        .into_iter()
-        .find(|w| w.len() > 3 && w.chars().all(char::is_alphanumeric) && !text.contains(w.trim_end_matches('s')))
+    words.into_iter().find(|w| {
+        w.len() > 3
+            && w.chars().all(char::is_alphanumeric)
+            && !text.contains(w.trim_end_matches('s'))
+    })
 }
 
 /// The same search with the forgotten word made important.
@@ -307,7 +374,17 @@ fn insist(q: &str, word: &str) -> String {
         // A spoken language is found at the first try.
         return lower.replace(word, "programming language");
     }
-    lower.split_whitespace().map(|w| if w == word { format!("\"{w}\"") } else { w.into() }).collect::<Vec<_>>().join(" ")
+    lower
+        .split_whitespace()
+        .map(|w| {
+            if w == word {
+                format!("\"{w}\"")
+            } else {
+                w.into()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Returns nothing if no page fits, because unrelated ones only mislead.
@@ -332,7 +409,9 @@ pub fn search(q: &str) -> Result<Option<String>, String> {
     let (hits, used) = if let Ok(address) = env::var("FERRON_SEARXNG_URL") {
         let url = Url::parse(&address).map_err(|_| "Invalid search URL.")?;
         crate::conversation::check_url(&url)?;
-        let request = client.get(url).query(&[("format", "json"), ("safesearch", "2"), ("q", q)]);
+        let request = client
+            .get(url)
+            .query(&[("format", "json"), ("safesearch", "2"), ("q", q)]);
         let page: Page = serde_json::from_str(&body(request)?)
             .map_err(|_| "Expected SearXNG JSON. Check that JSON output is enabled.")?;
         (page.results, q.to_owned())
@@ -415,7 +494,11 @@ mod tests {
     }
     #[test]
     fn unrelated_and_adult_pages_are_dropped() {
-        let hit = |title: &str, url: &str| Hit { title: title.into(), url: url.into(), content: String::new() };
+        let hit = |title: &str, url: &str| Hit {
+            title: title.into(),
+            url: url.into(),
+            content: String::new(),
+        };
         for (q, title, fits) in [
             ("aether project", "Aether Project - open source 5G", true),
             ("aether project", "WhatsApp Web", false),
@@ -423,29 +506,65 @@ mod tests {
             ("weather in Chennai", "Chennai, India weather today", true),
             ("rust async tutorial", "Rust Programming Language", false),
             ("rust async tutorials", "Async Rust: a tutorial", true),
-            ("blood programing language", "Blood programming language", true),
+            (
+                "blood programing language",
+                "Blood programming language",
+                true,
+            ),
             ("ferron os", "Ferron cosmetics", false),
             ("rust language", "Trust and language", false),
             ("what is the", "Anything", true),
         ] {
-            assert_eq!(relevant(q, &hit(title, "https://example.org")), fits, "{q}: {title}");
+            assert_eq!(
+                relevant(q, &hit(title, "https://example.org")),
+                fits,
+                "{q}: {title}"
+            );
         }
-        for (title, url) in [("Free Clips", "https://a.xxx/b"), ("Free Porn | Site", "https://a.com"), ("Videos", "https://hi.xhamster.desi/v"), ("Hindi sex video", "https://a.com")] {
+        for (title, url) in [
+            ("Free Clips", "https://a.xxx/b"),
+            ("Free Porn | Site", "https://a.com"),
+            ("Videos", "https://hi.xhamster.desi/v"),
+            ("Hindi sex video", "https://a.com"),
+        ] {
             assert!(adult(&hit(title, url)), "{title}");
         }
-        for (title, url) in [("Sussex weather", "https://www.essex.ac.uk"), ("Sex differences in biology", "https://nature.com"), ("Rust", "https://rust-lang.org")] {
+        for (title, url) in [
+            ("Sussex weather", "https://www.essex.ac.uk"),
+            ("Sex differences in biology", "https://nature.com"),
+            ("Rust", "https://rust-lang.org"),
+        ] {
             assert!(!adult(&hit(title, url)), "{title}");
         }
-        assert_eq!(plain("<span class=\"a\">A</span> &amp; B &lt;3"), "A & B <3");
+        assert_eq!(
+            plain("<span class=\"a\">A</span> &amp; B &lt;3"),
+            "A & B <3"
+        );
     }
     #[test]
     fn notices_a_forgotten_word() {
-        let hit = |title: &str| Hit { title: title.into(), url: "https://example.org".into(), content: String::new() };
+        let hit = |title: &str| Hit {
+            title: title.into(),
+            url: "https://example.org".into(),
+            content: String::new(),
+        };
         let blood = [hit("Blood - Wikipedia"), hit("Blood Basics")];
-        assert_eq!(dropped("blood language", &blood).as_deref(), Some("language"));
-        assert_eq!(insist("Blood language", "language"), "blood programming language");
-        assert_eq!(insist("blood tests chennai", "chennai"), "blood tests \"chennai\"");
-        assert_eq!(dropped("tamil language", &[hit("Tamil language - Wikipedia")]), None);
+        assert_eq!(
+            dropped("blood language", &blood).as_deref(),
+            Some("language")
+        );
+        assert_eq!(
+            insist("Blood language", "language"),
+            "blood programming language"
+        );
+        assert_eq!(
+            insist("blood tests chennai", "chennai"),
+            "blood tests \"chennai\""
+        );
+        assert_eq!(
+            dropped("tamil language", &[hit("Tamil language - Wikipedia")]),
+            None
+        );
         assert_eq!(dropped("blood", &blood), None);
     }
     #[test]

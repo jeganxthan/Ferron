@@ -23,8 +23,8 @@ use smithay::input::keyboard::Keysym;
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size, Transform};
 
-use crate::ferron::Ferron;
 use crate::animation::{Animation, Clock};
+use crate::ferron::Ferron;
 use crate::layout::focus_ring::{FocusRing, FocusRingRenderElement};
 use crate::layout::{Layout, LayoutElement as _, LayoutElementRenderElement};
 use crate::niri_render_elements;

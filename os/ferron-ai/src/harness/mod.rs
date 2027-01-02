@@ -72,10 +72,17 @@ pub fn move_to(d: &mut impl Desktop, id: u64, index: u8) -> Result<u8> {
 }
 /// Moves a window to the workspace of another one, if it isn't there yet.
 pub fn bring(d: &mut impl Desktop, id: u64, workspace: u64) -> Result<()> {
-    if d.windows()?.iter().any(|w| w.id == id && w.workspace == Some(workspace)) {
+    if d.windows()?
+        .iter()
+        .any(|w| w.id == id && w.workspace == Some(workspace))
+    {
         return Ok(());
     }
-    let output = d.workspaces()?.into_iter().find(|w| w.id == workspace).and_then(|w| w.output);
+    let output = d
+        .workspaces()?
+        .into_iter()
+        .find(|w| w.id == workspace)
+        .and_then(|w| w.output);
     d.send(Action::MoveWindowToWorkspace {
         window_id: Some(id),
         reference: WorkspaceReferenceArg::Id(workspace),

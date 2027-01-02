@@ -95,7 +95,7 @@ impl WifiManager {
             .collect();
 
         // Strongest access points first.
-        networks.sort_by(|a, b| b.access_point.strength.cmp(&a.access_point.strength));
+        networks.sort_by_key(|n| std::cmp::Reverse(n.access_point.strength));
 
         Ok(networks)
     }

@@ -200,22 +200,21 @@ pub fn choose(query: &str, ws: &[Target], apps: &[App], last: Option<u64>) -> Re
             .map(|w| w.id)
             .ok_or_else(|| "There aren't that many matching windows.".into());
     }
-    if cycle.is_some() {
-        if let Some(i) = candidates
+    if cycle.is_some()
+        && let Some(i) = candidates
             .iter()
             .position(|w| Some(w.id) == anchor.map(|a| a.id))
-        {
-            let n = candidates.len();
-            if n < 2 {
-                return Err("There isn't another matching window open.".into());
-            }
-            let step = if query.starts_with("previous ") {
-                n - 1
-            } else {
-                1
-            };
-            return Ok(candidates[(i + step) % n].id);
+    {
+        let n = candidates.len();
+        if n < 2 {
+            return Err("There isn't another matching window open.".into());
         }
+        let step = if query.starts_with("previous ") {
+            n - 1
+        } else {
+            1
+        };
+        return Ok(candidates[(i + step) % n].id);
     }
     match candidates.as_slice() {
         [w] => Ok(w.id),

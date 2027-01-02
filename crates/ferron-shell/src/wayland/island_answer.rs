@@ -137,7 +137,11 @@ impl Layout {
             }
             let body = line.trim_start_matches('#');
             let title = body.len() != line.len() && body.starts_with(' ');
-            let (marker, body) = if title { (None, body.trim_start()) } else { list_item(line) };
+            let (marker, body) = if title {
+                (None, body.trim_start())
+            } else {
+                list_item(line)
+            };
             let chars = styled(body, title);
             if chars.is_empty() {
                 continue;
@@ -151,8 +155,20 @@ impl Layout {
             }
             blank = false;
             let px = if title { TEXT + 1 } else { TEXT };
-            let indent = marker.as_ref().map_or(0, |m| (fonts.measure(TEXT, m).0 + 8).max(16));
-            self.wrap(fonts, &chars, Row { px, marker, indent, ..Row::default() }, width);
+            let indent = marker
+                .as_ref()
+                .map_or(0, |m| (fonts.measure(TEXT, m).0 + 8).max(16));
+            self.wrap(
+                fonts,
+                &chars,
+                Row {
+                    px,
+                    marker,
+                    indent,
+                    ..Row::default()
+                },
+                width,
+            );
             if title {
                 self.gap(2.);
             }
@@ -161,7 +177,11 @@ impl Layout {
 
     fn wrap(&mut self, fonts: &mut Fonts, chars: &[(Style, char)], mut row: Row, width: i32) {
         let px = row.px;
-        let next = |row: &Row| Row { px, indent: row.indent, ..Row::default() };
+        let next = |row: &Row| Row {
+            px,
+            indent: row.indent,
+            ..Row::default()
+        };
         let mut used = row.indent;
         let mut space = None;
         for word in chars.split_inclusive(|(_, ch)| ch.is_whitespace()) {
@@ -169,11 +189,17 @@ impl Layout {
                 Some((last, word)) if last.1.is_whitespace() => (word, Some(last.0)),
                 _ => (word, None),
             };
-            let size = word.chunk_by(|a, b| a.0 == b.0).map(|run| {
-                let text: String = run.iter().map(|(_, ch)| ch).collect();
-                fonts.measure_styled(run[0].0.face(), px, &text).0 + 2 * run[0].0.pad()
-            }).sum::<i32>();
-            if let Some(style) = space.take().filter(|_| !row.runs.is_empty() && !word.is_empty()) {
+            let size = word
+                .chunk_by(|a, b| a.0 == b.0)
+                .map(|run| {
+                    let text: String = run.iter().map(|(_, ch)| ch).collect();
+                    fonts.measure_styled(run[0].0.face(), px, &text).0 + 2 * run[0].0.pad()
+                })
+                .sum::<i32>();
+            if let Some(style) = space
+                .take()
+                .filter(|_| !row.runs.is_empty() && !word.is_empty())
+            {
                 let gap = fonts.measure_styled(Style::face(style), px, " ").0;
                 if used + gap + size > width {
                     let fresh = next(&row);
@@ -181,7 +207,11 @@ impl Layout {
                     used = row.indent;
                 } else {
                     // A space belongs to inline code only between two parts of it.
-                    let style = if word[0].0 == style { style } else { Style::Plain };
+                    let style = if word[0].0 == style {
+                        style
+                    } else {
+                        Style::Plain
+                    };
                     row.push(style, ' ');
                     used += gap;
                 }
@@ -192,7 +222,9 @@ impl Layout {
             } else {
                 // Long links and words without spaces break anywhere.
                 for (style, ch) in word {
-                    let size = fonts.measure_styled(style.face(), px, ch.encode_utf8(&mut [0; 4])).0;
+                    let size = fonts
+                        .measure_styled(style.face(), px, ch.encode_utf8(&mut [0; 4]))
+                        .0;
                     if used + size > width && !row.runs.is_empty() {
                         let fresh = next(&row);
                         self.add(std::mem::replace(&mut row, fresh), LINE);
@@ -223,8 +255,20 @@ impl Layout {
             let mut rest = &chars[..];
             loop {
                 let (now, later) = rest.split_at(rest.len().min(columns));
-                let runs = if now.is_empty() { Vec::new() } else { vec![(style, now.iter().collect())] };
-                self.add(Row { px: CODE, indent: CARD_PAD as i32, runs, ..Row::default() }, CODE_LINE);
+                let runs = if now.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![(style, now.iter().collect())]
+                };
+                self.add(
+                    Row {
+                        px: CODE,
+                        indent: CARD_PAD as i32,
+                        runs,
+                        ..Row::default()
+                    },
+                    CODE_LINE,
+                );
                 rest = later;
                 if rest.is_empty() {
                     break;
@@ -235,7 +279,11 @@ impl Layout {
         self.cards.push(Card {
             top,
             bottom: self.height,
-            label: if language.is_empty() { "code".into() } else { language.to_lowercase() },
+            label: if language.is_empty() {
+                "code".into()
+            } else {
+                language.to_lowercase()
+            },
             code: code.into(),
         });
         self.height += 8.;
@@ -247,7 +295,10 @@ fn list_item(line: &str) -> (Option<String>, &str) {
         return (Some("•".into()), body);
     }
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    match line[digits..].strip_prefix(". ").or(line[digits..].strip_prefix(") ")) {
+    match line[digits..]
+        .strip_prefix(". ")
+        .or(line[digits..].strip_prefix(") "))
+    {
         Some(body) if (1..=3).contains(&digits) => (Some(format!("{}.", &line[..digits])), body),
         _ => (None, line),
     }
@@ -291,7 +342,10 @@ fn styled(text: &str, title: bool) -> Vec<(Style, char)> {
 }
 
 pub(super) fn layout(fonts: &mut Fonts, text: &str, width: i32) -> Layout {
-    let mut out = Layout { height: PAD, ..Layout::default() };
+    let mut out = Layout {
+        height: PAD,
+        ..Layout::default()
+    };
     let text = text.replace(INLINE, "");
     let mut prose = String::new();
     let mut rest = text.trim();
@@ -300,7 +354,9 @@ pub(super) fn layout(fonts: &mut Fonts, text: &str, width: i32) -> Layout {
         prose.push_str(plain);
         let fence = tail.starts_with("```");
         let marker = if fence { "```" } else { "`" };
-        let Some(body) = tail.strip_prefix(marker) else { break };
+        let Some(body) = tail.strip_prefix(marker) else {
+            break;
+        };
         let (raw, after) = match body.split_once(marker) {
             Some(pair) => pair,
             // The answer was cut off inside a code block.
@@ -377,7 +433,9 @@ pub(super) fn draw(
     if layout.rows.is_empty() || shown <= 0. {
         return;
     }
-    let Some(mut cv) = window(cv, state.top, height, s) else { return };
+    let Some(mut cv) = window(cv, state.top, height, s) else {
+        return;
+    };
     let cv = &mut cv;
     let at = |v: f32| (v * s).round() as i32;
     let x0 = (left + SIDE * s).round() as i32;
@@ -449,37 +507,89 @@ pub(super) fn draw(
         let px = (12. * s).round().clamp(8., 256.) as u16;
         let baseline = y + ((CARD_HEADER * s + fonts.cap_height(px)) / 2.).round() as i32;
         let done = state.copied == Some(index);
-        let (label, icon) = if done { ("Copied", DONE_ICON) } else { ("Copy", COPY_ICON) };
+        let (label, icon) = if done {
+            ("Copied", DONE_ICON)
+        } else {
+            ("Copy", COPY_ICON)
+        };
         let hover = state.hover == Some(index);
         let label_size = fonts.measure(px, label).0;
         let button = at(26.) + label_size + at(8.);
         let bx = x0 + width - at(5.) - button;
         if hover {
-            cv.fill_rounded_rect(Rect::new(bx, y + at(4.), button, at(22.)), 7. * s, white(0.12 * seen));
+            cv.fill_rounded_rect(
+                Rect::new(bx, y + at(4.), button, at(22.)),
+                7. * s,
+                white(0.12 * seen),
+            );
         }
         let light = seen * if hover || done { 1. } else { 0.62 };
-        let tint = if done { Color::rgb(110, 231, 160) } else { Color::WHITE };
+        let tint = if done {
+            Color::rgb(110, 231, 160)
+        } else {
+            Color::WHITE
+        };
         let middle = y + at(CARD_HEADER / 2.);
         let size = at(13.);
         // Icons have no alpha of their own, so they are mixed with the card.
-        settings::draw_tinted_svg(cv, svgs, icon, bx + at(8.), middle - size / 2, size,
-            Color::rgb(24, 25, 30).lerp(tint, light * shown));
-        fonts.draw(cv, bx + at(26.), baseline, px,
-            Color::rgba(tint.r() as u8, tint.g() as u8, tint.b() as u8, (255. * light * shown) as u8), label);
+        settings::draw_tinted_svg(
+            cv,
+            svgs,
+            icon,
+            bx + at(8.),
+            middle - size / 2,
+            size,
+            Color::rgb(24, 25, 30).lerp(tint, light * shown),
+        );
+        fonts.draw(
+            cv,
+            bx + at(26.),
+            baseline,
+            px,
+            Color::rgba(
+                tint.r() as u8,
+                tint.g() as u8,
+                tint.b() as u8,
+                (255. * light * shown) as u8,
+            ),
+            label,
+        );
         let language = shorten(fonts, &card.label, px, width - button - at(30.));
-        fonts.draw(cv, x0 + at(CARD_PAD), baseline, px, white(0.45 * seen), &language);
+        fonts.draw(
+            cv,
+            x0 + at(CARD_PAD),
+            baseline,
+            px,
+            white(0.45 * seen),
+            &language,
+        );
     }
 
     // The bar waits until the island has its full height.
     if height > layout.view() - 10. {
-        scrollbar(cv, x0 + width + at(10.), layout.view(), layout.height, state.scroll, s);
+        scrollbar(
+            cv,
+            x0 + width + at(10.),
+            layout.view(),
+            layout.height,
+            state.scroll,
+            s,
+        );
     }
     // Separates the question from the answer.
-    cv.fill_rect(Rect::new(x0, 0, width, s.round().max(1.) as i32), white(0.09));
+    cv.fill_rect(
+        Rect::new(x0, 0, width, s.round().max(1.) as i32),
+        white(0.09),
+    );
 }
 
 /// A canvas of its own, which cuts off everything that is scrolled away.
-pub(super) fn window<'a>(cv: &'a mut Canvas<'_>, top: f32, height: f32, s: f32) -> Option<Canvas<'a>> {
+pub(super) fn window<'a>(
+    cv: &'a mut Canvas<'_>,
+    top: f32,
+    height: f32,
+    s: f32,
+) -> Option<Canvas<'a>> {
     let offset = (top * s).round() as i32;
     let end = ((top + height) * s).floor().min(cv.h as f32) as i32;
     let (stride, scale) = (cv.w, cv.scale);
@@ -497,7 +607,11 @@ pub(super) fn scrollbar(cv: &mut Canvas<'_>, x: i32, view: f32, total: f32, scro
     let track = view - 24.;
     let size = (track * view / total).max(24.);
     let y = 8. + (track - size) * scroll / (total - view);
-    cv.fill_rounded_rect(Rect::new(x, at(y), at(3.), at(size)), 1.5 * s, Color::rgba(255, 255, 255, 71));
+    cv.fill_rounded_rect(
+        Rect::new(x, at(y), at(3.), at(size)),
+        1.5 * s,
+        Color::rgba(255, 255, 255, 71),
+    );
 }
 
 /// Darkens `size` rows towards black. The island is black, so this looks like fading out.
@@ -557,7 +671,11 @@ pub(super) fn compact(
     blob(cv, left + 19. * s, h / 2., 7. * s, 1., view, ready);
     let px = (13. * s).round() as u16;
     let baseline = (h / 2. + fonts.cap_height(px) / 2.).round() as i32;
-    let color = if ready { Color::rgb(129, 239, 182) } else { Color::WHITE };
+    let color = if ready {
+        Color::rgb(129, 239, 182)
+    } else {
+        Color::WHITE
+    };
     fonts.draw(cv, (left + 35. * s) as i32, baseline, px, color, label);
     let bars = match status {
         Status::Ready => 0,
@@ -566,7 +684,9 @@ pub(super) fn compact(
     };
     for i in 0..bars {
         // Dots while thinking, a small sound wave while speaking.
-        let wave = (view.phase * if status == Status::Speaking { 6.5 } else { 2.4 } - i as f32 * 1.3).sin();
+        let wave = (view.phase * if status == Status::Speaking { 6.5 } else { 2.4 }
+            - i as f32 * 1.3)
+            .sin();
         let (height, alpha) = match status {
             Status::Speaking => (3. + 4.5 * (1. + wave) * (0.5 + view.energy).min(1.), 0.9),
             _ => (3., 0.55 + 0.4 * wave),
@@ -589,7 +709,11 @@ mod tests {
     use super::*;
 
     fn styled_text(row: &Row, style: Style) -> String {
-        row.runs.iter().filter(|(s, _)| *s == style).map(|(_, t)| t.as_str()).collect()
+        row.runs
+            .iter()
+            .filter(|(s, _)| *s == style)
+            .map(|(_, t)| t.as_str())
+            .collect()
     }
 
     #[test]
@@ -605,11 +729,20 @@ mod tests {
         assert_eq!(rows[1].marker.as_deref(), Some("•"));
         assert_eq!(styled_text(&rows[1], Style::Bold), "Memory safety");
         assert!(rows[2].indent > 0 && rows[2].marker.is_none());
-        let item = rows.iter().position(|r| r.marker.as_deref() == Some("2.")).unwrap();
-        let inline: String = rows[item..].iter().map(|r| styled_text(r, Style::Inline)).collect();
+        let item = rows
+            .iter()
+            .position(|r| r.marker.as_deref() == Some("2."))
+            .unwrap();
+        let inline: String = rows[item..]
+            .iter()
+            .map(|r| styled_text(r, Style::Inline))
+            .collect();
         assert_eq!(inline.replace(' ', ""), "dockerps-ax");
         assert_eq!(out.cards.len(), 1);
-        assert_eq!((out.cards[0].label.as_str(), out.cards[0].code.as_str()), ("python", "x ** 2\n# note"));
+        assert_eq!(
+            (out.cards[0].label.as_str(), out.cards[0].code.as_str()),
+            ("python", "x ** 2\n# note")
+        );
         assert_eq!(styled_text(rows.last().unwrap(), Style::Comment), "# note");
         // Rows never overlap and everything fits the answer.
         assert!(rows.windows(2).all(|r| r[0].y + r[0].height <= r[1].y));
@@ -621,10 +754,16 @@ mod tests {
         let mut fonts = Fonts::new();
         let mut text = |t: &str| {
             let out = layout(&mut fonts, t, 300);
-            (out.rows.iter().map(Row::text).collect::<Vec<_>>().join("|"), out.cards.len())
+            (
+                out.rows.iter().map(Row::text).collect::<Vec<_>>().join("|"),
+                out.cards.len(),
+            )
         };
         assert_eq!(text("2 ** 3 is 8"), ("2 ** 3 is 8".into(), 0));
-        assert_eq!(text("*Dune* is due, 2 * 3 * 4"), ("Dune is due, 2 * 3 * 4".into(), 0));
+        assert_eq!(
+            text("*Dune* is due, 2 * 3 * 4"),
+            ("Dune is due, 2 * 3 * 4".into(), 0)
+        );
         assert_eq!(text("a ` b"), ("a ` b".into(), 0));
         // Cut off in the middle of a block.
         assert_eq!(text("Run:\n```bash\nls -l"), ("Run:|ls -l".into(), 1));
@@ -645,13 +784,25 @@ mod tests {
         let x = ((WIDTH as f32 + OPEN_WIDTH) / 2. - SIDE - 30.) as f64;
         let y = |y: f32| (INPUT_HEIGHT + y) as f64;
         let card = &out.cards[0];
-        assert_eq!(out.copy_at(0., INPUT_HEIGHT, (x, y(card.top + 10.))), Some(0));
+        assert_eq!(
+            out.copy_at(0., INPUT_HEIGHT, (x, y(card.top + 10.))),
+            Some(0)
+        );
         // Pinned to the top while the code scrolls below it.
-        assert_eq!(out.copy_at(card.top + 60., INPUT_HEIGHT, (x, y(10.))), Some(0));
+        assert_eq!(
+            out.copy_at(card.top + 60., INPUT_HEIGHT, (x, y(10.))),
+            Some(0)
+        );
         assert_eq!(out.copy_at(card.top + 60., INPUT_HEIGHT, (x, y(60.))), None);
-        assert_eq!(out.copy_at(0., INPUT_HEIGHT, (200., y(card.top + 10.))), None);
+        assert_eq!(
+            out.copy_at(0., INPUT_HEIGHT, (200., y(card.top + 10.))),
+            None
+        );
         let end = out.hidden();
-        assert_eq!(out.copy_at(end, INPUT_HEIGHT, (x, y(out.cards[1].top - end + 10.))), Some(1));
+        assert_eq!(
+            out.copy_at(end, INPUT_HEIGHT, (x, y(out.cards[1].top - end + 10.))),
+            Some(1)
+        );
         assert_eq!(out.cards[0].code, raw);
         let limit = TEXT_WIDTH - CARD_PAD as i32;
         for row in &out.rows {
@@ -662,7 +813,11 @@ mod tests {
 
     #[test]
     fn compact_states() {
-        for (status, label, w) in [(Status::Busy, "Searching", 140.), (Status::Ready, "Reply ready", 120.), (Status::Speaking, "Speaking", 140.)] {
+        for (status, label, w) in [
+            (Status::Busy, "Searching", 140.),
+            (Status::Ready, "Reply ready", 120.),
+            (Status::Speaking, "Speaking", 140.),
+        ] {
             let mut pixels = vec![0; 1120 * 60];
             let mut view = View::still((w, 28.));
             view.phase = 1.;
@@ -675,7 +830,7 @@ mod tests {
                 label,
                 status,
             );
-            assert!(pixels.iter().any(|&p| p == 0xff000000));
+            assert!(pixels.contains(&0xff000000));
             if let Ok(dir) = std::env::var("FERRON_PANEL_PREVIEW") {
                 image::RgbaImage::from_fn(320, 60, |x, y| {
                     let [a, r, g, b] = pixels[(y * 1120 + x + 400) as usize].to_be_bytes();

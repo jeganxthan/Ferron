@@ -9,14 +9,14 @@ pub mod cli;
 pub mod cursor;
 #[cfg(feature = "dbus")]
 pub mod dbus;
+#[path = "niri.rs"]
+pub mod ferron;
 pub mod frame_clock;
 pub mod handlers;
 pub mod input;
 pub mod ipc;
 pub mod layer;
 pub mod layout;
-#[path = "niri.rs"]
-pub mod ferron;
 pub mod protocols;
 pub mod render_helpers;
 pub mod rubber_band;

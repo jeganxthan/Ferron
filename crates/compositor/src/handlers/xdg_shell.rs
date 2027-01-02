@@ -519,7 +519,9 @@ impl XdgShellHandler for State {
                         .or_else(|| {
                             toplevel
                                 .parent()
-                                .and_then(|parent| self.ferron.layout.find_window_and_output(&parent))
+                                .and_then(|parent| {
+                                    self.ferron.layout.find_window_and_output(&parent)
+                                })
                                 .and_then(|(_win, output)| output)
                                 .and_then(|o| self.ferron.layout.monitor_for_output(o))
                                 .map(|mon| (mon, true))
@@ -738,7 +740,9 @@ impl XdgShellHandler for State {
                         .or_else(|| {
                             toplevel
                                 .parent()
-                                .and_then(|parent| self.ferron.layout.find_window_and_output(&parent))
+                                .and_then(|parent| {
+                                    self.ferron.layout.find_window_and_output(&parent)
+                                })
                                 .and_then(|(_win, output)| output)
                                 .and_then(|o| self.ferron.layout.monitor_for_output(o))
                                 .map(|mon| (mon, true))
@@ -942,7 +946,9 @@ impl XdgShellHandler for State {
         let was_active = active_window == Some(&window);
 
         self.ferron.window_mru_ui.remove_window(id);
-        self.ferron.layout.remove_window(&window, transaction.clone());
+        self.ferron
+            .layout
+            .remove_window(&window, transaction.clone());
 
         let surface = surface.wl_surface();
         // This check is necessary because implicit resource destruction is done with

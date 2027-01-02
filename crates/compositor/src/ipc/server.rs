@@ -32,10 +32,10 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 
 use crate::backend::IpcOutputMap;
+use crate::ferron::State;
 use crate::handlers::image_copy_capture::{source_mapped_id, source_output};
 use crate::input::pick_window_grab::PickWindowGrab;
 use crate::layout::workspace::WorkspaceId;
-use crate::ferron::State;
 use crate::protocols::appmenu::app_menu_for_surface;
 use crate::utils::{version, with_toplevel_role};
 use crate::window::Mapped;

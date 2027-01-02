@@ -129,13 +129,14 @@ fn layout(grid: Grid, items: &[Entry], saved: &Positions) -> Vec<usize> {
     let pages = items.len().div_ceil(grid.capacity());
     let mut free = vec![true; pages * grid.capacity()];
     for (i, item) in items.iter().enumerate() {
-        if let Some(&(col, row)) = saved.get(&item.label) {
-            if col < pages * grid.cols && row < grid.rows {
-                let slot = col * grid.rows + row;
-                if free[slot] {
-                    cells[i] = slot;
-                    free[slot] = false;
-                }
+        if let Some(&(col, row)) = saved.get(&item.label)
+            && col < pages * grid.cols
+            && row < grid.rows
+        {
+            let slot = col * grid.rows + row;
+            if free[slot] {
+                cells[i] = slot;
+                free[slot] = false;
             }
         }
     }

@@ -219,8 +219,10 @@ fn read_reply(request: &Request, output: &mut impl BufRead) -> io::Result<Reply>
                 dark: request.dark,
                 blur,
                 pixels: bytes
-                    .chunks_exact(4)
-                    .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u32::from_ne_bytes(*b))
                     .collect(),
             })
         }
@@ -415,7 +417,11 @@ mod tests {
     fn reads_frames_and_clamps_blur() {
         let mut data = br#"{"frame":{"width":2,"height":1,"pixel_width":4,"pixel_height":2,"tint":true,"blur":[[-5,0,90,9],[7,7,1,1]]}}"#.to_vec();
         data.push(b'\n');
-        data.extend([1u32, 2, 3, 4, 5, 6, 7, 8].iter().flat_map(|p| p.to_ne_bytes()));
+        data.extend(
+            [1u32, 2, 3, 4, 5, 6, 7, 8]
+                .iter()
+                .flat_map(|p| p.to_ne_bytes()),
+        );
         data.extend(b"\"same\"\n\"hidden\"\n");
         let mut data = &data[..];
         let Reply::Frame(frame) = read_reply(&request(2.), &mut data).unwrap() else {
@@ -423,8 +429,14 @@ mod tests {
         };
         assert_eq!(frame.pixels, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(frame.blur, [Rect::new(0, 0, 2, 1)]);
-        assert!(matches!(read_reply(&request(2.), &mut data), Ok(Reply::Same)));
-        assert!(matches!(read_reply(&request(2.), &mut data), Ok(Reply::Hidden)));
+        assert!(matches!(
+            read_reply(&request(2.), &mut data),
+            Ok(Reply::Same)
+        ));
+        assert!(matches!(
+            read_reply(&request(2.), &mut data),
+            Ok(Reply::Hidden)
+        ));
         assert!(read_reply(&request(2.), &mut data).is_err());
     }
 

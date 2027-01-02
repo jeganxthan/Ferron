@@ -46,13 +46,13 @@ impl Mirror {
             .as_ref()
             .filter(|(src, dst)| src != dst && connected(src) && connected(dst));
         if self.active.as_ref() == desired {
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    self.child = None;
-                    // Respect closing the fullscreen window. Retry on reconnect or reapply.
-                    if !status.success() {
-                        eprintln!("Ferron mirror exited: {status}");
-                    }
+            if let Some(child) = self.child.as_mut()
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                self.child = None;
+                // Respect closing the fullscreen window. Retry on reconnect or reapply.
+                if !status.success() {
+                    eprintln!("Ferron mirror exited: {status}");
                 }
             }
             return;

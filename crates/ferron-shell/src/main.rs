@@ -2,7 +2,10 @@ mod lock;
 use ferron_shell::{bar::spawn_listener, wayland};
 
 fn main() {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--claude-status") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--claude-status")
+    {
         // Claude Code's settings refer to this stable command. Both extensions provide it.
         use std::os::unix::process::CommandExt;
         if let Some(program) = ["claude-widget", "claude-topbar"]
@@ -15,14 +18,20 @@ fn main() {
         }
         return;
     }
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--island") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--island")
+    {
         if let Err(err) = wayland::toggle_island() {
             eprintln!("Cannot open Ferron AI: {err}");
             std::process::exit(1)
         }
         return;
     }
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--island-speak") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--island-speak")
+    {
         if let Err(err) = wayland::speak_answer() {
             eprintln!("Cannot reach Ferron AI: {err}");
             std::process::exit(1)

@@ -1,7 +1,9 @@
 //! Turns a sentence with several commands into typed steps. Every step is understood and
 //! checked before the first one runs, and the plan stops at the first step that fails.
 //! No model is involved, and only the steps below can run.
-use super::{Chat, Command, Live, Started, live, matches_app, navigation, tab_name, terminal, window_names};
+use super::{
+    Chat, Command, Live, Started, live, matches_app, navigation, tab_name, terminal, window_names,
+};
 use crate::harness;
 use ferron_ai::{Action, App, Desktop, Project, Result, SettingsPage, Target};
 use std::time::{Duration, Instant};
@@ -16,12 +18,25 @@ pub(super) enum Step {
     /// The next step opens the same app with a folder, so it needs no launch of its own.
     Joined,
     Page(SettingsPage),
-    Project { project: Project, app: String, app_name: String, tab: Option<u8> },
+    Project {
+        project: Project,
+        app: String,
+        app_name: String,
+        tab: Option<u8>,
+    },
     /// A terminal in a folder.
-    Terminal { folder: std::path::PathBuf, app: String, app_name: String },
+    Terminal {
+        folder: std::path::PathBuf,
+        app: String,
+        app_name: String,
+    },
     /// Two apps side by side. Without `left` it is the window of the step before.
     /// `swap` puts the second app on the left.
-    Split { left: Option<(String, String)>, right: (String, String), swap: bool },
+    Split {
+        left: Option<(String, String)>,
+        right: (String, String),
+        swap: bool,
+    },
     /// Only as the last step, because it needs a yes.
     Close(String),
     /// Another command that the chat knows, such as "focus firefox".
@@ -37,15 +52,30 @@ struct Ask {
 
 /// Reads "open my project", "open the ferron project in vs code" or "open project ferron".
 fn project(phrase: &str) -> Option<Ask> {
-    let rest = ["open ", "load ", "launch ", "start ", "go to ", "switch to "]
-        .iter()
-        .find_map(|p| phrase.strip_prefix(p))?;
-    let rest = rest.replace(" with ", " in ").replace(" on ", " in ").replace(" using ", " in ");
+    let rest = [
+        "open ",
+        "load ",
+        "launch ",
+        "start ",
+        "go to ",
+        "switch to ",
+    ]
+    .iter()
+    .find_map(|p| phrase.strip_prefix(p))?;
+    let rest = rest
+        .replace(" with ", " in ")
+        .replace(" on ", " in ")
+        .replace(" using ", " in ");
     let mut parts = rest.split(" in ");
     let words: Vec<_> = parts
         .next()?
         .split(' ')
-        .skip_while(|w| matches!(*w, "my" | "the" | "a" | "our" | "last" | "latest" | "recent" | "current"))
+        .skip_while(|w| {
+            matches!(
+                *w,
+                "my" | "the" | "a" | "our" | "last" | "latest" | "recent" | "current"
+            )
+        })
         .collect();
     let mark = |w: &&str| matches!(*w, "project" | "repo" | "repository");
     let name = match words.as_slice() {
@@ -53,7 +83,11 @@ fn project(phrase: &str) -> Option<Ask> {
         [first, name @ ..] if mark(first) => name,
         _ => return None,
     };
-    let mut ask = Ask { name: name.join(" "), app: None, tab: None };
+    let mut ask = Ask {
+        name: name.join(" "),
+        app: None,
+        tab: None,
+    };
     for part in parts {
         let words: Vec<String> = part.split(' ').map(str::to_owned).collect();
         match live::tab(&words) {
@@ -77,7 +111,17 @@ enum Sides {
 /// Reads "split with terminal", "split vs code and terminal" or "put terminal next to it".
 fn split(phrase: &str) -> Option<Sides> {
     let this = |name: &str| {
-        matches!(name, "" | "it" | "this" | "this window" | "the window" | "window" | "screen" | "the screen" | "that")
+        matches!(
+            name,
+            "" | "it"
+                | "this"
+                | "this window"
+                | "the window"
+                | "window"
+                | "screen"
+                | "the screen"
+                | "that"
+        )
     };
     let (rest, swap) = [
         (" on the left", true),
@@ -91,27 +135,43 @@ fn split(phrase: &str) -> Option<Sides> {
     .iter()
     .find_map(|(end, swap)| Some((phrase.strip_suffix(end)?, *swap)))
     .unwrap_or((phrase, false));
-    if let Some(rest) = rest.strip_prefix("put ").or_else(|| rest.strip_prefix("tile ")) {
-        let (right, left) = rest.split_once(" next to ").or_else(|| rest.split_once(" beside "))?;
+    if let Some(rest) = rest
+        .strip_prefix("put ")
+        .or_else(|| rest.strip_prefix("tile "))
+    {
+        let (right, left) = rest
+            .split_once(" next to ")
+            .or_else(|| rest.split_once(" beside "))?;
         if this(right) {
             return None;
         }
         let left = (!this(left)).then(|| left.to_owned());
-        return Some(if swap { Sides::Swapped } else { Sides::Apps }(left, right.to_owned()));
+        return Some(if swap { Sides::Swapped } else { Sides::Apps }(
+            left,
+            right.to_owned(),
+        ));
     }
     let rest = rest.strip_prefix("split ")?;
     if matches!(rest, "them" | "both" | "both windows" | "these" | "the two") {
         return Some(Sides::Both);
     }
-    let (left, right) = match rest.strip_prefix("with ").or_else(|| rest.strip_prefix("and ")) {
+    let (left, right) = match rest
+        .strip_prefix("with ")
+        .or_else(|| rest.strip_prefix("and "))
+    {
         Some(right) => ("", right),
-        None => rest.split_once(" with ").or_else(|| rest.split_once(" and "))?,
+        None => rest
+            .split_once(" with ")
+            .or_else(|| rest.split_once(" and "))?,
     };
     if this(right) {
         return None;
     }
     let left = (!this(left)).then(|| left.to_owned());
-    Some(if swap { Sides::Swapped } else { Sides::Apps }(left, right.to_owned()))
+    Some(if swap { Sides::Swapped } else { Sides::Apps }(
+        left,
+        right.to_owned(),
+    ))
 }
 
 pub(super) fn is_project(phrase: &str) -> bool {
@@ -155,19 +215,26 @@ fn app(apps: &[App], name: &str) -> Result<(String, String)> {
         .skip_while(|w| matches!(*w, "the" | "my" | "a" | "an" | "new" | "another"))
         .map(str::to_owned)
         .collect();
-    let found = live::find(apps, &words).map(|a| vec![a]).unwrap_or_else(|| live::kind(apps, &words));
+    let found = live::find(apps, &words)
+        .map(|a| vec![a])
+        .unwrap_or_else(|| live::kind(apps, &words));
     match found.as_slice() {
         [app] => Ok((app.id.clone(), app.name.clone())),
         [] => Err(format!("I couldn't match “{name}” to an installed app.")),
         many => {
             let names: Vec<_> = many.iter().take(6).map(|a| a.name.as_str()).collect();
-            Err(format!("“{name}” could be {}. Please say which one.", names.join(", ")))
+            Err(format!(
+                "“{name}” could be {}. Please say which one.",
+                names.join(", ")
+            ))
         }
     }
 }
 
 fn is_editor(app: &App) -> bool {
-    app.categories.iter().any(|c| matches!(c.as_str(), "IDE" | "TextEditor"))
+    app.categories
+        .iter()
+        .any(|c| matches!(c.as_str(), "IDE" | "TextEditor"))
 }
 
 pub(super) fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
@@ -175,7 +242,10 @@ pub(super) fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
         return Err("I couldn't find a project folder in your home folder.".into());
     }
     let list = |some: &mut dyn Iterator<Item = &Project>| {
-        some.take(6).map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")
+        some.take(6)
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     if name.is_empty() {
         // The newest one from an editor, or the only one there is.
@@ -184,19 +254,27 @@ pub(super) fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
             [only] => Ok(only.clone()),
             _ => Err(format!(
                 "Which project? I found {}. Say “open the {} project”.",
-                list(&mut all.iter()), all[0].name
+                list(&mut all.iter()),
+                all[0].name
             )),
         };
     }
     let key = live::squash(name);
     // "Ferron plugin" also finds "ferron-ai-plugin".
-    let parts: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).map(live::squash).collect();
+    let parts: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .map(live::squash)
+        .collect();
     for exact in [true, false] {
         let found: Vec<_> = all
             .iter()
             .filter(|p| {
                 let own = live::squash(&p.name);
-                if exact { own == key } else { parts.iter().all(|part| own.contains(part)) }
+                if exact {
+                    own == key
+                } else {
+                    parts.iter().all(|part| own.contains(part))
+                }
             })
             .collect();
         match found.as_slice() {
@@ -205,21 +283,41 @@ pub(super) fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
             [first, ..] if exact && first.recent => return Ok((*first).clone()),
             _ if exact => {
                 let places: Vec<_> = found.iter().map(|p| p.path.display().to_string()).collect();
-                return Err(format!("There is more than one “{name}” project: {}.", places.join(", ")));
+                return Err(format!(
+                    "There is more than one “{name}” project: {}.",
+                    places.join(", ")
+                ));
             }
-            _ => return Err(format!("Which project? “{name}” matches {}.", list(&mut found.into_iter()))),
+            _ => {
+                return Err(format!(
+                    "Which project? “{name}” matches {}.",
+                    list(&mut found.into_iter())
+                ));
+            }
         }
     }
-    Err(format!("I couldn't find a project named “{name}”. I found {}.", list(&mut all.iter())))
+    Err(format!(
+        "I couldn't find a project named “{name}”. I found {}.",
+        list(&mut all.iter())
+    ))
 }
 
-fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &[String], before: &[Step]) -> Result<Step> {
+fn step(
+    chat: &Chat,
+    d: &mut impl Desktop,
+    apps: &[App],
+    phrase: &str,
+    clause: &[String],
+    before: &[Step],
+) -> Result<Step> {
     // The apps that the steps before open, the newest one last.
     let opened: Vec<(String, String)> = before
         .iter()
         .filter_map(|s| match s {
             Step::Run(Command::Open(open)) => Some((open.id.clone(), open.name.clone())),
-            Step::Project { app, app_name, .. } | Step::Terminal { app, app_name, .. } => Some((app.clone(), app_name.clone())),
+            Step::Project { app, app_name, .. } | Step::Terminal { app, app_name, .. } => {
+                Some((app.clone(), app_name.clone()))
+            }
             _ => None,
         })
         .collect();
@@ -229,7 +327,11 @@ fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &
         }
         let folder = chat.folder(d, ask.folder.as_deref())?;
         let (app, app_name) = app(apps, "terminal")?;
-        return Ok(Step::Terminal { folder, app, app_name });
+        return Ok(Step::Terminal {
+            folder,
+            app,
+            app_name,
+        });
     }
     if phrase.starts_with("run ") && matches!(before.last(), Some(Step::Terminal { .. })) {
         return Err("Please ask for a command in a terminal on its own.".into());
@@ -238,8 +340,13 @@ fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &
         let (id, app_name) = match &ask.app {
             Some(name) => app(apps, name)?,
             None => {
-                let said = opened.iter().rev().find(|(id, _)| apps.iter().any(|a| a.id == *id && is_editor(a)));
-                let mut ides = apps.iter().filter(|a| a.categories.iter().any(|c| c == "IDE"));
+                let said = opened
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| apps.iter().any(|a| a.id == *id && is_editor(a)));
+                let mut ides = apps
+                    .iter()
+                    .filter(|a| a.categories.iter().any(|c| c == "IDE"));
                 match (said, ides.next(), ides.next()) {
                     (Some(said), ..) => said.clone(),
                     (None, Some(one), None) => (one.id.clone(), one.name.clone()),
@@ -249,21 +356,32 @@ fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &
             }
         };
         let project = find_project(d.projects(), &ask.name)?;
-        return Ok(Step::Project { project, app: id, app_name, tab: ask.tab });
+        return Ok(Step::Project {
+            project,
+            app: id,
+            app_name,
+            tab: ask.tab,
+        });
     }
     if let Some(sides) = split(phrase) {
         let swap = matches!(sides, Sides::Swapped(..));
         let (left, right) = match sides {
             Sides::Both => match opened.as_slice() {
                 [.., a, b] => (Some(a.clone()), b.clone()),
-                _ => return Err("Say which two apps, for example “split Firefox and terminal”.".into()),
+                _ => {
+                    return Err(
+                        "Say which two apps, for example “split Firefox and terminal”.".into(),
+                    );
+                }
             },
             Sides::Apps(left, right) | Sides::Swapped(left, right) => {
                 let right = app(apps, &right)?;
                 let left = match left {
                     Some(name) => Some(app(apps, &name)?),
                     // "Open vs code, open terminal and split with terminal" means vs code.
-                    None if opened.last() == Some(&right) => opened.iter().rev().find(|o| **o != right).cloned(),
+                    None if opened.last() == Some(&right) => {
+                        opened.iter().rev().find(|o| **o != right).cloned()
+                    }
                     None => None,
                 };
                 (left, right)
@@ -276,7 +394,10 @@ fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &
     {
         return Ok(Step::Page(page));
     }
-    if let Some(query) = phrase.strip_prefix("close ").or_else(|| phrase.strip_prefix("quit ")) {
+    if let Some(query) = phrase
+        .strip_prefix("close ")
+        .or_else(|| phrase.strip_prefix("quit "))
+    {
         return Ok(Step::Close(query.into()));
     }
     match live::parse(apps, clause) {
@@ -294,7 +415,10 @@ fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &
     {
         return Ok(Step::Phrase(phrase.into()));
     }
-    if let Some(name) = ["open ", "launch ", "start ", "run "].iter().find_map(|p| phrase.strip_prefix(p)) {
+    if let Some(name) = ["open ", "launch ", "start ", "run "]
+        .iter()
+        .find_map(|p| phrase.strip_prefix(p))
+    {
         app(apps, name)?;
     }
     Err("I don't know how to do that yet.".into())
@@ -312,7 +436,10 @@ pub(super) fn compile(
         let phrase = clause.join(" ");
         let next = step(chat, d, apps, &phrase, clause, &steps).map_err(|e| (i, e))?;
         if matches!(next, Step::Close(_)) && i + 1 < clauses.len() {
-            return Err((i, "Closing needs your yes, so it must be the last step.".into()));
+            return Err((
+                i,
+                "Closing needs your yes, so it must be the last step.".into(),
+            ));
         }
         if let (Step::Project { app, .. }, Some(last)) = (&next, steps.last_mut())
             && matches!(last, Step::Run(Command::Open(open)) if open.id == *app && open.tab.is_none() && !open.fresh)
@@ -342,13 +469,17 @@ pub(crate) fn preview(d: &mut impl Desktop, text: &str) -> Result<serde_json::Va
             Step::Run(Command::Window(phrase)) | Step::Phrase(phrase) => phrase.clone(),
             Step::Joined => "Together with the next step".into(),
             Step::Page(page) => format!("Open {} in Ferron Settings", page.name),
-            Step::Project { project, app_name, .. } => {
+            Step::Project {
+                project, app_name, ..
+            } => {
                 format!("Open {} in {app_name}", project.path.display())
             }
             Step::Terminal { folder, .. } => format!("Open a terminal in {}", folder.display()),
             Step::Split { left, right, swap } => format!(
                 "Put {} to the {} of {}",
-                right.1, if *swap { "left" } else { "right" }, left.as_ref().map_or("that window", |l| l.1.as_str())
+                right.1,
+                if *swap { "left" } else { "right" },
+                left.as_ref().map_or("that window", |l| l.1.as_str())
             ),
             Step::Close(query) => format!("Ask before closing {query}"),
         })
@@ -371,7 +502,9 @@ impl Chat {
         if !clauses.iter().any(|c| {
             let phrase = c.join(" ");
             project(&phrase).is_some() || split(&phrase).is_some()
-        }) || self.pending_scan.is_some() || self.pending_close.is_some() {
+        }) || self.pending_scan.is_some()
+            || self.pending_close.is_some()
+        {
             return Ok(live);
         }
         let apps = d.apps()?;
@@ -440,7 +573,12 @@ impl Chat {
             Step::Close(query) => self.request_close(d, query),
             Step::Terminal { folder, .. } => self.start_terminal(d, folder, None),
             Step::Phrase(phrase) => self.turn(d, phrase),
-            Step::Project { project, app, app_name, tab } => {
+            Step::Project {
+                project,
+                app,
+                app_name,
+                tab,
+            } => {
                 let early = self.recent.take().filter(|s| s.key == *app);
                 let (started, here) = open_project(d, project, app, early)?;
                 self.last_folder = Some(project.path.clone());
@@ -450,8 +588,9 @@ impl Chat {
                     self.recent = Some(started);
                     return Ok(format!("Opening {what}."));
                 }
-                let id = project_window(d, &started, &project.name, here)?
-                    .ok_or_else(|| format!("I asked for {what}, but its window didn't appear in time."))?;
+                let id = project_window(d, &started, &project.name, here)?.ok_or_else(|| {
+                    format!("I asked for {what}, but its window didn't appear in time.")
+                })?;
                 self.last = Some(id);
                 opened.windows.push((app.clone(), id));
                 Ok(match tab {
@@ -480,12 +619,33 @@ impl Chat {
                 };
                 let other = window_for(d, &right.0, &right.1, Some(id), opened)?;
                 self.recent = None;
-                harness::execute(d, if *swap { Action::Split { left: other, right: id } } else { Action::Split { left: id, right: other } }, super::EXECUTE)?;
+                harness::execute(
+                    d,
+                    if *swap {
+                        Action::Split {
+                            left: other,
+                            right: id,
+                        }
+                    } else {
+                        Action::Split {
+                            left: id,
+                            right: other,
+                        }
+                    },
+                    super::EXECUTE,
+                )?;
                 self.last = Some(id);
                 let apps = d.apps().unwrap_or_default();
                 let ws = d.windows()?;
-                let label = ws.iter().find(|w| w.id == id).map(|w| window_names::label(w, &apps));
-                Ok(format!("{} and {} are side by side.", label.ok_or("The window closed.")?, right.1))
+                let label = ws
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| window_names::label(w, &apps));
+                Ok(format!(
+                    "{} and {} are side by side.",
+                    label.ok_or("The window closed.")?,
+                    right.1
+                ))
             }
         }
     }
@@ -498,14 +658,22 @@ fn open_project(
     app: &str,
     early: Option<Started>,
 ) -> Result<(Started, Option<u64>)> {
-    let class = d.apps()?.into_iter().find(|a| a.id == app).and_then(|a| a.startup_wm_class);
+    let class = d
+        .apps()?
+        .into_iter()
+        .find(|a| a.id == app)
+        .and_then(|a| a.startup_wm_class);
     // An app that was started for this sentence shows an empty window. Use that one.
     let mut here = None;
     if let Some(early) = early
         && let Some(id) = early.wait(d, PATIENCE)?
         && !early.before.contains(&id)
     {
-        let own = d.windows()?.iter().filter(|w| belongs(w, app, class.as_deref())).count();
+        let own = d
+            .windows()?
+            .iter()
+            .filter(|w| belongs(w, app, class.as_deref()))
+            .count();
         here = (own == 1).then_some(id);
     }
     let before = d.windows()?.iter().map(|w| w.id).collect();
@@ -527,17 +695,31 @@ fn belongs(w: &Target, app: &str, class: Option<&str>) -> bool {
 }
 
 /// The window that shows the project: a new one, or one that had it open before.
-fn project_window(d: &mut impl Desktop, s: &Started, name: &str, here: Option<u64>) -> Result<Option<u64>> {
+fn project_window(
+    d: &mut impl Desktop,
+    s: &Started,
+    name: &str,
+    here: Option<u64>,
+) -> Result<Option<u64>> {
     loop {
         let ws = d.windows()?;
         let mut own = ws.iter().filter(|w| belongs(w, &s.key, s.class.as_deref()));
         let shows = |w: &Target| {
-            w.title.as_deref().is_some_and(|t| t.split(" - ").any(|part| part.trim().eq_ignore_ascii_case(name)))
+            w.title.as_deref().is_some_and(|t| {
+                t.split(" - ")
+                    .any(|part| part.trim().eq_ignore_ascii_case(name))
+            })
         };
         if let Some(w) = own.find(|w| !s.before.contains(&w.id) || w.focused && shows(w)) {
             return Ok(Some(w.id));
         }
-        if s.at.elapsed() >= if here.is_some() { Duration::from_secs(5) } else { PATIENCE } {
+        if s.at.elapsed()
+            >= if here.is_some() {
+                Duration::from_secs(5)
+            } else {
+                PATIENCE
+            }
+        {
             return Ok(here.filter(|id| ws.iter().any(|w| w.id == *id)));
         }
         std::thread::sleep(Duration::from_millis(60));
@@ -555,9 +737,18 @@ fn window_for(
     let late = || format!("{name}'s window didn't appear in time, so I didn't split.");
     let other = |id: &u64| Some(*id) != near;
     let ws = d.windows()?;
-    let made = opened.windows.iter().rev().filter(|(a, _)| a == app).map(|(_, id)| *id);
-    let mut id = made.into_iter().find(|id| other(id) && ws.iter().any(|w| w.id == *id));
-    if id.is_none() && let Some(started) = opened.started.iter().rev().find(|s| s.key == app) {
+    let made = opened
+        .windows
+        .iter()
+        .rev()
+        .filter(|(a, _)| a == app)
+        .map(|(_, id)| *id);
+    let mut id = made
+        .into_iter()
+        .find(|id| other(id) && ws.iter().any(|w| w.id == *id));
+    if id.is_none()
+        && let Some(started) = opened.started.iter().rev().find(|s| s.key == app)
+    {
         id = Some(started.wait(d, PATIENCE)?.ok_or_else(late)?).filter(other);
     }
     let here = ws
@@ -565,9 +756,16 @@ fn window_for(
         .find(|w| near.map_or(w.focused, |id| w.id == id))
         .and_then(|w| w.workspace);
     if id.is_none() {
-        let class = d.apps()?.into_iter().find(|a| a.id == app).and_then(|a| a.startup_wm_class);
+        let class = d
+            .apps()?
+            .into_iter()
+            .find(|a| a.id == app)
+            .and_then(|a| a.startup_wm_class);
         let alone = |w: &Target| {
-            w.floating || !ws.iter().any(|o| o.id != w.id && o.workspace == w.workspace && o.column == w.column)
+            w.floating
+                || !ws
+                    .iter()
+                    .any(|o| o.id != w.id && o.workspace == w.workspace && o.column == w.column)
         };
         id = ws
             .iter()
@@ -579,9 +777,13 @@ fn window_for(
     }
     let id = match id {
         Some(id) => id,
-        None => Started::start(d, app, true)?.wait(d, PATIENCE)?.ok_or_else(late)?,
+        None => Started::start(d, app, true)?
+            .wait(d, PATIENCE)?
+            .ok_or_else(late)?,
     };
-    if near.is_some() && let Some(workspace) = here {
+    if near.is_some()
+        && let Some(workspace) = here
+    {
         harness::bring(d, id, workspace)?;
     }
     Ok(id)
@@ -594,26 +796,57 @@ mod tests {
     #[test]
     fn reads_project_phrases() {
         let ask = |name: &str, app: Option<&str>, tab| {
-            Some(Ask { name: name.into(), app: app.map(Into::into), tab })
+            Some(Ask {
+                name: name.into(),
+                app: app.map(Into::into),
+                tab,
+            })
         };
         assert_eq!(project("open my project"), ask("", None, None));
         assert_eq!(project("load my project"), ask("", None, None));
-        assert_eq!(project("open the ferron shell project"), ask("ferron shell", None, None));
-        assert_eq!(project("open project ferron in vs code"), ask("ferron", Some("vs code"), None));
-        assert_eq!(project("open my project in vs code in tab 2"), ask("", Some("vs code"), Some(2)));
-        for text in ["open vs code", "close my project", "open my projects", "explain my project"] {
+        assert_eq!(
+            project("open the ferron shell project"),
+            ask("ferron shell", None, None)
+        );
+        assert_eq!(
+            project("open project ferron in vs code"),
+            ask("ferron", Some("vs code"), None)
+        );
+        assert_eq!(
+            project("open my project in vs code in tab 2"),
+            ask("", Some("vs code"), Some(2))
+        );
+        for text in [
+            "open vs code",
+            "close my project",
+            "open my projects",
+            "explain my project",
+        ] {
             assert_eq!(project(text), None, "{text}");
         }
     }
 
     #[test]
     fn reads_split_phrases() {
-        let apps = |left: Option<&str>, right: &str| Some(Sides::Apps(left.map(Into::into), right.into()));
+        let apps =
+            |left: Option<&str>, right: &str| Some(Sides::Apps(left.map(Into::into), right.into()));
         assert_eq!(split("split with terminal"), apps(None, "terminal"));
-        assert_eq!(split("split the screen with terminal"), apps(None, "terminal"));
-        assert_eq!(split("split vs code and terminal side by side"), apps(Some("vs code"), "terminal"));
-        assert_eq!(split("split vs code with terminal on the left"), Some(Sides::Swapped(Some("vs code".into()), "terminal".into())));
-        assert_eq!(split("split with terminal on the left"), Some(Sides::Swapped(None, "terminal".into())));
+        assert_eq!(
+            split("split the screen with terminal"),
+            apps(None, "terminal")
+        );
+        assert_eq!(
+            split("split vs code and terminal side by side"),
+            apps(Some("vs code"), "terminal")
+        );
+        assert_eq!(
+            split("split vs code with terminal on the left"),
+            Some(Sides::Swapped(Some("vs code".into()), "terminal".into()))
+        );
+        assert_eq!(
+            split("split with terminal on the left"),
+            Some(Sides::Swapped(None, "terminal".into()))
+        );
         assert_eq!(split("put terminal next to it"), apps(None, "terminal"));
         assert_eq!(split("split them"), Some(Sides::Both));
         for text in ["split", "split with", "split left", "put it on tab 2"] {
@@ -623,15 +856,40 @@ mod tests {
 
     #[test]
     fn picks_a_project_or_asks() {
-        let project = |name: &str, recent| Project { name: name.into(), path: format!("/home/{name}").into(), recent };
-        let all = || vec![project("site", true), project("ferron-shell", false), project("ferron-os", false)];
+        let project = |name: &str, recent| Project {
+            name: name.into(),
+            path: format!("/home/{name}").into(),
+            recent,
+        };
+        let all = || {
+            vec![
+                project("site", true),
+                project("ferron-shell", false),
+                project("ferron-os", false),
+            ]
+        };
         assert_eq!(find_project(all(), "").unwrap().name, "site");
-        assert_eq!(find_project(all(), "ferron shell").unwrap().name, "ferron-shell");
+        assert_eq!(
+            find_project(all(), "ferron shell").unwrap().name,
+            "ferron-shell"
+        );
         assert_eq!(find_project(all(), "shell").unwrap().name, "ferron-shell");
         assert_eq!(find_project(all(), "os ferron").unwrap().name, "ferron-os");
-        assert!(find_project(all(), "ferron").unwrap_err().contains("ferron-shell, ferron-os"));
-        assert!(find_project(all(), "music").unwrap_err().contains("couldn't find"));
-        assert!(find_project(all().split_off(1), "").unwrap_err().starts_with("Which project?"));
+        assert!(
+            find_project(all(), "ferron")
+                .unwrap_err()
+                .contains("ferron-shell, ferron-os")
+        );
+        assert!(
+            find_project(all(), "music")
+                .unwrap_err()
+                .contains("couldn't find")
+        );
+        assert!(
+            find_project(all().split_off(1), "")
+                .unwrap_err()
+                .starts_with("Which project?")
+        );
         assert!(find_project(Vec::new(), "").is_err());
     }
 }

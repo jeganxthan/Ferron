@@ -47,7 +47,7 @@ fn pixmap(maps: &[IconPixmap]) -> Option<RgbaImage> {
         })
         .min_by_key(|p| (p.width - 36).abs())?;
     let mut pixels = p.pixels.clone();
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         // SNI pixmaps use network-order ARGB. Canvas expects premultiplied channels.
         px.rotate_left(1);
         let a = px[3] as u16;
@@ -112,8 +112,11 @@ fn menu_items(rows: &[menu::MenuItem], address: &str, path: &str) -> Vec<MenuIte
                     .unwrap_or_default(),
                 enabled: row.enabled && !separator,
                 separator,
-                checked: (!matches!(row.toggle_type, ToggleType::CannotBeToggled))
-                    .then(|| matches!(row.toggle_state, ToggleState::On)),
+                checked: if matches!(row.toggle_type, ToggleType::CannotBeToggled) {
+                    None
+                } else {
+                    Some(matches!(row.toggle_state, ToggleState::On))
+                },
                 children: menu_items(&row.submenu, address, path),
                 action: (row.enabled && !separator).then(|| MenuAction::Dbus {
                     service: address.into(),
@@ -288,10 +291,10 @@ pub async fn service(tx: Sender<Vec<Item>>, mut requests: Receiver<Request>) {
                 )
             })
             .await;
-            if let Ok(Some(items)) = snapshot {
-                if tx.send(items).is_err() {
-                    return;
-                }
+            if let Ok(Some(items)) = snapshot
+                && tx.send(items).is_err()
+            {
+                return;
             }
             if matches!(
                 events.recv().await,
@@ -483,14 +486,14 @@ mod integration {
                         .await
                         .unwrap();
                     loop {
-                        if let Ok(items) = rx.try_recv() {
-                            if let Some(item) = items.iter().find(|item| item.address == address) {
-                                assert_eq!(
-                                    item.image.as_ref().unwrap().get_pixel(0, 0).0,
-                                    [31, 120, 45, 255]
-                                );
-                                break;
-                            }
+                        if let Ok(items) = rx.try_recv()
+                            && let Some(item) = items.iter().find(|item| item.address == address)
+                        {
+                            assert_eq!(
+                                item.image.as_ref().unwrap().get_pixel(0, 0).0,
+                                [31, 120, 45, 255]
+                            );
+                            break;
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
@@ -524,10 +527,10 @@ mod integration {
                     drop(proxy);
                     drop(bus);
                     loop {
-                        if let Ok(items) = rx.try_recv() {
-                            if items.iter().all(|item| item.address != address) {
-                                break;
-                            }
+                        if let Ok(items) = rx.try_recv()
+                            && items.iter().all(|item| item.address != address)
+                        {
+                            break;
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }

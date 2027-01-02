@@ -25,7 +25,8 @@ pub fn pressure_some_avg10(buf: &mut [u8]) -> Result<f32> {
 
     // `buf` won't be large enough to fit all of `/proc/pressure/memory`
     // but will be large enough to hold at least the first line, which has the data we want
-    file.read(buf)?;
+    // One read is enough for the first line, so the count is not needed.
+    let _ = file.read(buf)?;
     let contents = str_from_bytes(buf)?;
 
     let line = contents.lines().next().ok_or(malformed!())?;

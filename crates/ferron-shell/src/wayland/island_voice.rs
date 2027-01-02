@@ -32,7 +32,10 @@ fn parse(line: &str) -> Option<Event> {
     if value["speaking"] == true {
         return Some(Event::Playing);
     }
-    for (name, event) in [("text", Event::Text as fn(String) -> Event), ("error", Event::Error)] {
+    for (name, event) in [
+        ("text", Event::Text as fn(String) -> Event),
+        ("error", Event::Error),
+    ] {
         if let Some(text) = value[name].as_str() {
             return Some(event(text.to_owned()));
         }
@@ -91,7 +94,10 @@ impl Voice {
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut child) = child else {
-            let _ = self.tx.send((id, Event::Error("Install or update ferron-ai to use voice.".into())));
+            let _ = self.tx.send((
+                id,
+                Event::Error("Install or update ferron-ai to use voice.".into()),
+            ));
             return None;
         };
         let input = child.stdin.take()?;
@@ -144,16 +150,28 @@ impl Voice {
     pub fn prepare(&mut self, id: u64, text: &str) {
         self.silence();
         if !self.muted {
-            self.held = self.start_voice(text, &["speak", "--hold"]).map(|program| (id, program));
+            self.held = self
+                .start_voice(text, &["speak", "--hold"])
+                .map(|program| (id, program));
         }
     }
 
     /// Reads an answer because the user asked for it, even if the volume is muted.
     pub fn speak(&mut self, id: u64, text: &str) {
         self.stop_speaking();
-        let held = self.held.take().filter(|(held, _)| *held == id).map(|(_, program)| program);
+        let held = self
+            .held
+            .take()
+            .filter(|(held, _)| *held == id)
+            .map(|(_, program)| program);
         self.speaking = held
-            .and_then(|mut program| program.input.write_all(b"play\n").is_ok().then_some(program))
+            .and_then(|mut program| {
+                program
+                    .input
+                    .write_all(b"play\n")
+                    .is_ok()
+                    .then_some(program)
+            })
             .or_else(|| self.start_voice(text, &["speak"]));
         self.subject = self.speaking.is_some().then_some(id);
     }
@@ -206,7 +224,7 @@ impl Voice {
         self.playing
     }
 
-    pub fn from_speech(&self, id: u64) -> bool {
+    pub fn is_from_speech(&self, id: u64) -> bool {
         self.speaking.as_ref().is_some_and(|p| p.id == id)
     }
 
@@ -256,11 +274,23 @@ mod tests {
     fn reads_events() {
         assert_eq!(parse(r#"{"level":0.5}"#), Some(Event::Level(0.5)));
         assert_eq!(parse(r#"{"transcribing":true}"#), Some(Event::Transcribing));
-        assert_eq!(parse(r#"{"partial":"open"}"#), Some(Event::Partial("open".into(), false)));
-        assert_eq!(parse(r#"{"partial":"a","pause":true}"#), Some(Event::Partial("a".into(), true)));
+        assert_eq!(
+            parse(r#"{"partial":"open"}"#),
+            Some(Event::Partial("open".into(), false))
+        );
+        assert_eq!(
+            parse(r#"{"partial":"a","pause":true}"#),
+            Some(Event::Partial("a".into(), true))
+        );
         assert_eq!(parse(r#"{"speaking":true}"#), Some(Event::Playing));
-        assert_eq!(parse(r#"{"text":"open firefox"}"#), Some(Event::Text("open firefox".into())));
-        assert_eq!(parse(r#"{"after":3,"error":"No"}"#), Some(Event::Error("No".into())));
+        assert_eq!(
+            parse(r#"{"text":"open firefox"}"#),
+            Some(Event::Text("open firefox".into()))
+        );
+        assert_eq!(
+            parse(r#"{"after":3,"error":"No"}"#),
+            Some(Event::Error("No".into()))
+        );
         for other in [r#"{"done":true}"#, "help text", ""] {
             assert_eq!(parse(other), None);
         }
@@ -274,7 +304,10 @@ mod tests {
         voice.announce(1, "Hello");
         voice.prepare(1, "Hello");
         assert!(voice.held.is_none() && voice.subject().is_none());
-        assert!(voice.speaking.is_none() && voice.next == 0, "muted answers must not start a program");
+        assert!(
+            voice.speaking.is_none() && voice.next == 0,
+            "muted answers must not start a program"
+        );
         // Late results of a stopped program are dropped.
         voice.next = 4;
         assert_eq!(voice.accept(3, Event::Text("late".into())), None);

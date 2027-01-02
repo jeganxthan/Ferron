@@ -9,8 +9,8 @@ use accesskit_unix::Adapter;
 use calloop::LoopHandle;
 use niri_config::MruScope;
 
+use crate::ferron::{Ferron, KeyboardFocus, State};
 use crate::layout::workspace::WorkspaceId;
-use crate::ferron::{KeyboardFocus, Ferron, State};
 use crate::utils::with_toplevel_role;
 use crate::window::mapped::MappedId;
 

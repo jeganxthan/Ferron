@@ -53,12 +53,12 @@ pub fn start() {
                 }
             }
 
-            if let Some(bus) = &connection {
-                if let Err(error) = notification::send(bus, event).await {
-                    eprintln!("Hardware notification: {error}");
+            if let Some(bus) = &connection
+                && let Err(error) = notification::send(bus, event).await
+            {
+                eprintln!("Hardware notification: {error}");
 
-                    connection = None;
-                }
+                connection = None;
             }
         }
     });

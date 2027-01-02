@@ -311,15 +311,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             conn.roundtrip()?;
             return Ok(());
         }
-        if let Some(outcome) = finger {
-            if outcome == auth::AuthOutcome::Unavailable {
-                app.fingerprint_unavailable = true;
-            }
+        if let Some(outcome) = finger
+            && outcome == auth::AuthOutcome::Unavailable
+        {
+            app.fingerprint_unavailable = true;
         }
-        if let Some(outcome) = typed {
-            if let Some((duration, message)) = retry_feedback(outcome) {
-                app.retry = Some((Instant::now() + duration, message));
-            }
+        if let Some(outcome) = typed
+            && let Some((duration, message)) = retry_feedback(outcome)
+        {
+            app.retry = Some((Instant::now() + duration, message));
         }
         app.dirty |= finger.is_some() || typed.is_some();
         if loading && Instant::now() < deadline {
@@ -504,13 +504,12 @@ impl CompositorHandler for Locker {
             .screens
             .iter_mut()
             .find(|s| s.surface.wl_surface() == surface)
+            && s.scale != scale
         {
-            if s.scale != scale {
-                s.scale = scale;
-                s.surface.wl_surface().set_buffer_scale(scale);
-                s.background.clear();
-                self.dirty = true;
-            }
+            s.scale = scale;
+            s.surface.wl_surface().set_buffer_scale(scale);
+            s.background.clear();
+            self.dirty = true;
         }
     }
 

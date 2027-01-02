@@ -141,7 +141,7 @@ impl ApplicationManager {
         }
 
         // Sort alphabetically for the launcher.
-        applications.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        applications.sort_by_key(|a| a.name.to_lowercase());
 
         // Remove duplicate desktop IDs.
         applications.dedup_by(|a, b| a.id == b.id);
@@ -177,9 +177,13 @@ impl ApplicationManager {
             return Ok(());
         }
 
-        if fresh && let Some(info) = app.downcast_ref::<gio::DesktopAppInfo>()
+        if fresh
+            && let Some(info) = app.downcast_ref::<gio::DesktopAppInfo>()
             && let Some(action) = info.list_actions().iter().find(|action| {
-                matches!(action.to_ascii_lowercase().as_str(), "new-window" | "newwindow")
+                matches!(
+                    action.to_ascii_lowercase().as_str(),
+                    "new-window" | "newwindow"
+                )
             })
         {
             info.launch_action(action, None::<&gio::AppLaunchContext>);
@@ -198,7 +202,12 @@ impl ApplicationManager {
     }
 
     /// Open a terminal in a folder. The command runs in the user's shell, which stays open.
-    pub fn open_terminal(&self, desktop_id: &str, folder: &Path, command: Option<&str>) -> Result<(), String> {
+    pub fn open_terminal(
+        &self,
+        desktop_id: &str,
+        folder: &Path,
+        command: Option<&str>,
+    ) -> Result<(), String> {
         use std::process::{Command, Stdio};
         if !folder.is_absolute() || !folder.is_dir() {
             return Err(format!("Not a folder: {}", folder.display()));
@@ -254,8 +263,17 @@ impl ApplicationManager {
         if !app.supports_files() && !app.supports_uris() {
             return Err(format!("{} cannot open a folder", app.name()));
         }
-        app.launch(&[gio::File::for_path(folder)], None::<&gio::AppLaunchContext>)
-            .map_err(|error| format!("Failed to launch {desktop_id}: {error}"))
+        app.launch(
+            &[gio::File::for_path(folder)],
+            None::<&gio::AppLaunchContext>,
+        )
+        .map_err(|error| format!("Failed to launch {desktop_id}: {error}"))
+    }
+}
+
+impl Default for ApplicationManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

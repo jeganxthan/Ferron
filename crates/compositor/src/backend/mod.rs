@@ -189,7 +189,12 @@ impl Backend {
         }
     }
 
-    pub fn set_output_on_demand_vrr(&mut self, ferron: &mut Ferron, output: &Output, enable_vrr: bool) {
+    pub fn set_output_on_demand_vrr(
+        &mut self,
+        ferron: &mut Ferron,
+        output: &Output,
+        enable_vrr: bool,
+    ) {
         match self {
             Backend::Tty(tty) => tty.set_output_on_demand_vrr(ferron, output, enable_vrr),
             Backend::Winit(_) => (),

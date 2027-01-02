@@ -1,23 +1,23 @@
 //! Session-only command chat. Replies describe observable desktop state.
+#[path = "memory.rs"]
+mod memory;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "operations.rs"]
 mod operations;
-#[path = "memory.rs"]
-mod memory;
-#[path = "terminal.rs"]
-mod terminal;
 #[path = "plan.rs"]
 pub(crate) mod plan;
-#[path="window_names.rs"]
+#[path = "terminal.rs"]
+mod terminal;
+#[path = "window_names.rs"]
 pub(crate) mod window_names;
+use crate::harness::{self, Started, matches_app, move_to};
 use crate::{
     desktop_commands::{self, CommandKind},
     live::{self, Command, Open},
     preview,
 };
 use ferron_ai::{Action, Desktop, Ferron, Mode, Result, Target};
-use crate::harness::{self, Started, move_to, matches_app};
 #[cfg(test)]
 use ferron_ipc::{Action as Ipc, WorkspaceReferenceArg};
 use std::io::{self, BufRead, Write};
@@ -38,7 +38,11 @@ struct Live {
 
 /// Ferron always has one empty tab at the end and uses it for higher numbers.
 fn tab_name(asked: u8, got: u8) -> String {
-    if asked == got { format!("tab {got}") } else { format!("tab {got}, the last one") }
+    if asked == got {
+        format!("tab {got}")
+    } else {
+        format!("tab {got}, the last one")
+    }
 }
 
 #[derive(Default)]
@@ -67,8 +71,8 @@ struct Chat {
 }
 
 #[cfg(test)]
-fn named_focus(name:&str, windows:&[Target])->Result<Action>{
-    window_names::choose(name,windows,&[],None).map(|id|Action::Focus{id})
+fn named_focus(name: &str, windows: &[Target]) -> Result<Action> {
+    window_names::choose(name, windows, &[], None).map(|id| Action::Focus { id })
 }
 
 fn follow_up(text: &str, last: Option<u64>) -> Result<Option<Action>> {
@@ -98,26 +102,42 @@ fn follow_up(text: &str, last: Option<u64>) -> Result<Option<Action>> {
     Ok(None)
 }
 
-pub(crate) fn describe(action: &Action, ws:&[Target], apps:&[ferron_ai::App]) -> String {
-    let label=|id:&u64|ws.iter().find(|w|w.id==*id).map(|w|window_names::label(w,apps)).unwrap_or_else(||"that window".into());
+pub(crate) fn describe(action: &Action, ws: &[Target], apps: &[ferron_ai::App]) -> String {
+    let label = |id: &u64| {
+        ws.iter()
+            .find(|w| w.id == *id)
+            .map(|w| window_names::label(w, apps))
+            .unwrap_or_else(|| "that window".into())
+    };
     use Action::*;
     match action {
-        Open { app } => format!("open {}",apps.iter().find(|a|a.id==*app).map_or("that app",|a|a.name.as_str())),
-        Focus { id } => format!("focus {}",label(id)),
-        Close { id } => format!("close {}",label(id)),
-        Minimize { id } => format!("minimize {}",label(id)),
+        Open { app } => format!(
+            "open {}",
+            apps.iter()
+                .find(|a| a.id == *app)
+                .map_or("that app", |a| a.name.as_str())
+        ),
+        Focus { id } => format!("focus {}", label(id)),
+        Close { id } => format!("close {}", label(id)),
+        Minimize { id } => format!("minimize {}", label(id)),
         Maximize { id, enabled } => format!(
-            "{verb} {name}", name=label(id), verb=
-            if *enabled { "maximize" } else { "unmaximize" }
+            "{verb} {name}",
+            name = label(id),
+            verb = if *enabled { "maximize" } else { "unmaximize" }
         ),
         Fullscreen { id, enabled } => format!(
-            "{verb} fullscreen for {name}", name=label(id), verb=
-            if *enabled { "enable" } else { "disable" }
+            "{verb} fullscreen for {name}",
+            name = label(id),
+            verb = if *enabled { "enable" } else { "disable" }
         ),
         Floating { id, enabled } => {
-            format!("{verb} {name}", name=label(id), verb= if *enabled { "float" } else { "tile" })
+            format!(
+                "{verb} {name}",
+                name = label(id),
+                verb = if *enabled { "float" } else { "tile" }
+            )
         }
-        Split { left, right } => format!("tile {} to the left of {}",label(left),label(right)),
+        Split { left, right } => format!("tile {} to the left of {}", label(left), label(right)),
         Volume { percent } => format!("set volume to {percent}%"),
         Brightness { percent } => format!("set brightness to {percent}%"),
     }
@@ -256,7 +276,10 @@ fn conversational(cmd: &str) -> bool {
 
 /// Text that can't be meant for the desktop. Only this may reach a chat provider.
 fn talk(text: &str) -> bool {
-    !commandish(text) && !operations::defer(text) && !preview::looks_like_command(text) && mistyped(text).is_none()
+    !commandish(text)
+        && !operations::defer(text)
+        && !preview::looks_like_command(text)
+        && mistyped(text).is_none()
 }
 
 /// "Clsoe" has the letters of "close", so it is a command and no conversation.
@@ -267,15 +290,35 @@ fn mistyped(text: &str) -> Option<String> {
         letters
     };
     let (first, rest) = text.split_once(' ')?;
-    ["open", "launch", "start", "close", "focus", "switch", "minimize", "maximize", "restore", "fullscreen", "move"]
-        .iter()
-        .find(|verb| **verb != first && verb.starts_with(&first[..first.chars().next().map_or(0, char::len_utf8)]) && sorted(verb) == sorted(first))
-        .map(|verb| format!("{verb} {rest}"))
+    [
+        "open",
+        "launch",
+        "start",
+        "close",
+        "focus",
+        "switch",
+        "minimize",
+        "maximize",
+        "restore",
+        "fullscreen",
+        "move",
+    ]
+    .iter()
+    .find(|verb| {
+        **verb != first
+            && verb.starts_with(&first[..first.chars().next().map_or(0, char::len_utf8)])
+            && sorted(verb) == sorted(first)
+    })
+    .map(|verb| format!("{verb} {rest}"))
 }
 
 /// Answers greetings without a model, also "hiii" and "good morningg".
 fn small_talk(text: &str, name: Option<&str>) -> Option<String> {
-    let mut short = text.replace([',', '!', '.'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short = text
+        .replace([',', '!', '.'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut last = None;
     short.retain(|c| last.replace(c) != Some(c));
     // Doubled letters are gone here, so "hello" is "helo".
@@ -288,13 +331,16 @@ fn small_talk(text: &str, name: Option<&str>) -> Option<String> {
         None => format!("{greeting}! What can I help you with?"),
     };
     Some(match short {
-        "hi" | "hey" | "helo" | "hlo" | "halo" | "hai" | "hy" | "yo" | "hola" | "sup" | "greetings" | "namaste" | "vanakam" => hello("Hi"),
+        "hi" | "hey" | "helo" | "hlo" | "halo" | "hai" | "hy" | "yo" | "hola" | "sup"
+        | "greetings" | "namaste" | "vanakam" => hello("Hi"),
         "god morning" | "morning" => hello("Good morning"),
         "god afternon" => hello("Good afternoon"),
         "god evening" => hello("Good evening"),
         "god night" => "Good night!".into(),
         "bye" | "god bye" | "godbye" | "bye bye" | "se you" | "se ya" => "Goodbye!".into(),
-        "thanks" | "thank you" | "thanks a lot" | "thank you so much" | "thx" | "ty" => "You're welcome!".into(),
+        "thanks" | "thank you" | "thanks a lot" | "thank you so much" | "thx" | "ty" => {
+            "You're welcome!".into()
+        }
         _ => return None,
     })
 }
@@ -312,11 +358,20 @@ impl Chat {
         }
         if operations::defer(text) {
             // Nothing runs early here, but a clear plan needs no Enter.
-            return if idle && operations::parse(text).is_none() { self.planned(d, text) } else { Ok(live) };
+            return if idle && operations::parse(text).is_none() {
+                self.planned(d, text)
+            } else {
+                Ok(live)
+            };
         }
         let clauses = live::clauses(text);
-        if clauses.is_empty() || self.pending_scan.is_some() || self.pending_close.is_some()
-            || clauses.first().is_some_and(|c| navigation::defer(&c.join(" "))) {
+        if clauses.is_empty()
+            || self.pending_scan.is_some()
+            || self.pending_close.is_some()
+            || clauses
+                .first()
+                .is_some_and(|c| navigation::defer(&c.join(" ")))
+        {
             self.started.clear();
             return Ok(live);
         }
@@ -375,14 +430,24 @@ impl Chat {
                     _ => {
                         let reply = self.step(d, i, &command, clause)?;
                         live.status = Some(reply.clone());
-                        Started { key, fresh:false, class:None, before: Vec::new(), at: Instant::now(), tab: None, reply }
+                        Started {
+                            key,
+                            fresh: false,
+                            class: None,
+                            before: Vec::new(),
+                            at: Instant::now(),
+                            tab: None,
+                            reply,
+                        }
                     }
                 };
                 self.started.push(started);
             }
             if let Command::Open(open) = &command {
                 let started = &mut self.started[i];
-                if let Some(tab) = open.tab.filter(|tab| started.tab.is_none_or(|(asked, _)| asked != *tab))
+                if let Some(tab) = open
+                    .tab
+                    .filter(|tab| started.tab.is_none_or(|(asked, _)| asked != *tab))
                     && let Some(window) = started.window(d, true)?
                 {
                     let got = move_to(d, window.id, tab)?;
@@ -421,11 +486,17 @@ impl Chat {
         let Some(tab) = tab else {
             // Don't hold up the next command until the app is ready.
             self.recent = Some(started.clone());
-            return Ok(if started.fresh {format!("Requested a new {name} window.")} else {format!("Opening {name}.")});
+            return Ok(if started.fresh {
+                format!("Requested a new {name} window.")
+            } else {
+                format!("Opening {name}.")
+            });
         };
         // Large apps need a while, and moving needs their window.
         let Some(id) = started.wait(d, Duration::from_secs(12))? else {
-            return Ok(format!("I requested {name}, but its window didn't appear in time to move it."));
+            return Ok(format!(
+                "I requested {name}, but its window didn't appear in time to move it."
+            ));
         };
         self.last = Some(id);
         let got = match started.tab {
@@ -435,11 +506,31 @@ impl Chat {
         Ok(format!("{name} is open in {}.", tab_name(tab, got)))
     }
 
-    fn step(&mut self, d: &mut impl Desktop, i: usize, command: &Command, clause: &[String]) -> Result<String> {
+    fn step(
+        &mut self,
+        d: &mut impl Desktop,
+        i: usize,
+        command: &Command,
+        clause: &[String],
+    ) -> Result<String> {
         match command {
-            Command::Open(Open { id, name, tab, fresh, .. }) => {
+            Command::Open(Open {
+                id,
+                name,
+                tab,
+                fresh,
+                ..
+            }) => {
                 let started = match self.started.get(i) {
-                    Some(s) if s.key == *id && (!*fresh || s.fresh || s.window(d,false)?.is_some_and(|w| !s.before.contains(&w.id))) => s.clone(),
+                    Some(s)
+                        if s.key == *id
+                            && (!*fresh
+                                || s.fresh
+                                || s.window(d, false)?
+                                    .is_some_and(|w| !s.before.contains(&w.id))) =>
+                    {
+                        s.clone()
+                    }
                     _ => Started::start(d, id, *fresh)?,
                 };
                 self.opened(d, id, name, *tab, &started)
@@ -449,8 +540,12 @@ impl Chat {
                 self.last = None;
                 self.recent = None;
                 let label = tab_name(*tab, got);
-                let said = if clause.iter().any(|w|w=="tab"){"tab"}else{"workspace"};
-                let label = label.replace("tab",said);
+                let said = if clause.iter().any(|w| w == "tab") {
+                    "tab"
+                } else {
+                    "workspace"
+                };
+                let label = label.replace("tab", said);
                 self.topic = memory::Topic::number(format!("go to {said} {{}}"), got);
                 Ok(format!("Switched to {label}."))
             }
@@ -459,7 +554,8 @@ impl Chat {
                     self.find_last(d)?;
                 }
                 let focused = d.windows()?.iter().find(|w| w.focused).map(|w| w.id);
-                let id = if *it { self.last.or(focused) } else { focused }.ok_or("No focused window.")?;
+                let id = if *it { self.last.or(focused) } else { focused }
+                    .ok_or("No focused window.")?;
                 let got = move_to(d, id, *tab)?;
                 self.last = Some(id);
                 self.topic = memory::Topic::number("move it to tab {}", got);
@@ -473,7 +569,10 @@ impl Chat {
     fn answer(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
         let before = std::mem::take(&mut self.topic);
         self.talking = matches!(before, memory::Topic::Search(_) | memory::Topic::Talk);
-        let waits = self.pending_scan.is_some() || self.pending_close.is_some() || self.pending_run.is_some() || self.pending_folder.is_some();
+        let waits = self.pending_scan.is_some()
+            || self.pending_close.is_some()
+            || self.pending_run.is_some()
+            || self.pending_folder.is_some();
         if self.pending_folder.is_some() {
             return self.respond(d, text);
         }
@@ -482,17 +581,25 @@ impl Chat {
             return reply;
         }
         // Corrections such as "no, I mean the language".
-        if !waits && self.choices.is_empty() && let memory::Topic::Search(last) = &before {
+        if !waits
+            && self.choices.is_empty()
+            && let memory::Topic::Search(last) = &before
+        {
             match memory::correction(text, last) {
                 Some(memory::Correction::Search(query)) => return self.search(&query, true),
                 Some(memory::Correction::Unclear) => {
                     self.topic = before;
-                    return Ok(format!("{} What should I search for instead?", self.sorry()));
+                    return Ok(format!(
+                        "{} What should I search for instead?",
+                        self.sorry()
+                    ));
                 }
                 None => {}
             }
         }
-        let again = before.repeat(text).filter(|_| !waits && self.choices.is_empty());
+        let again = before
+            .repeat(text)
+            .filter(|_| !waits && self.choices.is_empty());
         // Commands that ran while the text was coming have set their topic already.
         let early = !self.started.is_empty();
         let result = self.respond(d, again.as_deref().unwrap_or(text));
@@ -533,29 +640,58 @@ impl Chat {
         if !corrected {
             return results;
         }
-        Ok(format!("{} I'll search for “{query}”.\n{}", self.sorry(), results.unwrap_or_else(|e| e)))
+        Ok(format!(
+            "{} I'll search for “{query}”.\n{}",
+            self.sorry(),
+            results.unwrap_or_else(|e| e)
+        ))
     }
 
     /// "Yes" after a search without good results, or "open it in the browser" after any search.
-    fn browse(&mut self, d: &mut impl Desktop, text: &str, before: &memory::Topic) -> Option<Result<String>> {
+    fn browse(
+        &mut self,
+        d: &mut impl Desktop,
+        text: &str,
+        before: &memory::Topic,
+    ) -> Option<Result<String>> {
         let offered = self.pending_browse.take();
         let lower = text.trim().to_lowercase();
         let plain = lower.trim_end_matches(['.', '!', '?']);
-        let query = if matches!(plain, "yes" | "yes please" | "open it" | "ok" | "okay" | "sure") {
+        let query = if matches!(
+            plain,
+            "yes" | "yes please" | "open it" | "ok" | "okay" | "sure"
+        ) {
             offered?
         } else if offered.is_some() && matches!(plain, "no" | "no thanks" | "cancel") {
             return Some(Ok("Okay.".into()));
         } else {
-            let memory::Topic::Search(last) = before else { return None };
-            let rest = plain.strip_prefix("please ").unwrap_or(plain).strip_prefix("open ")?;
-            let what = [" in the browser", " in my browser", " in browser", " in a browser"]
-                .iter()
-                .find_map(|end| rest.strip_suffix(end))?;
-            matches!(what, "it" | "this" | "that" | "them" | "the results" | "the search").then(|| last.clone())?
+            let memory::Topic::Search(last) = before else {
+                return None;
+            };
+            let rest = plain
+                .strip_prefix("please ")
+                .unwrap_or(plain)
+                .strip_prefix("open ")?;
+            let what = [
+                " in the browser",
+                " in my browser",
+                " in browser",
+                " in a browser",
+            ]
+            .iter()
+            .find_map(|end| rest.strip_suffix(end))?;
+            matches!(
+                what,
+                "it" | "this" | "that" | "them" | "the results" | "the search"
+            )
+            .then(|| last.clone())?
         };
-        let url = reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query.as_str())]);
+        let url =
+            reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query.as_str())]);
         Some(match url {
-            Ok(url) => d.open_url(url.as_str()).map(|_| format!("Searching for “{query}” in your browser.")),
+            Ok(url) => d
+                .open_url(url.as_str())
+                .map(|_| format!("Searching for “{query}” in your browser.")),
             Err(_) => Err("That search can't be opened.".into()),
         })
     }
@@ -568,16 +704,25 @@ impl Chat {
     /// The final wording of an answer.
     fn reply(&mut self, d: &mut impl Desktop, text: &str) -> String {
         let reply = self.answer(d, text).unwrap_or_else(|e| e);
-        if self.polite { crate::persona::address(&reply, &self.called()) } else { reply }
+        if self.polite {
+            crate::persona::address(&reply, &self.called())
+        } else {
+            reply
+        }
     }
 
     fn respond(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
-        if self.pending_scan.is_none() && self.pending_close.is_none() && let Some(reply) = self.terminal(d, text) {
+        if self.pending_scan.is_none()
+            && self.pending_close.is_none()
+            && let Some(reply) = self.terminal(d, text)
+        {
             self.started.clear();
             self.choices.clear();
             return reply;
         }
-        if self.pending_scan.is_none() && let Some(reply) = self.navigation(d, text) {
+        if self.pending_scan.is_none()
+            && let Some(reply) = self.navigation(d, text)
+        {
             self.started.clear();
             self.choices.clear();
             return reply;
@@ -597,10 +742,17 @@ impl Chat {
                 n => n.parse::<usize>().ok(),
             };
             if let Some(i) = index {
-                let (id, fresh) = i.checked_sub(1).and_then(|i| choices.get(i)).ok_or("Choose a number from the list.")?;
-                let app = d.apps()?.into_iter().find(|a| a.id==*id).ok_or("That app is no longer installed.")?;
-                let started = Started::start(d,id,*fresh)?;
-                return self.opened(d,id,&app.name,None,&started);
+                let (id, fresh) = i
+                    .checked_sub(1)
+                    .and_then(|i| choices.get(i))
+                    .ok_or("Choose a number from the list.")?;
+                let app = d
+                    .apps()?
+                    .into_iter()
+                    .find(|a| a.id == *id)
+                    .ok_or("That app is no longer installed.")?;
+                let started = Started::start(d, id, *fresh)?;
+                return self.opened(d, id, &app.name, None, &started);
             }
         }
         if let Some(operation) = operations::parse(text) {
@@ -609,7 +761,11 @@ impl Chat {
             return self.operation(d, operation, started);
         }
         let clauses = live::clauses(text);
-        let apps = if clauses.is_empty() || self.pending_scan.is_some() { Vec::new() } else { d.apps()? };
+        let apps = if clauses.is_empty() || self.pending_scan.is_some() {
+            Vec::new()
+        } else {
+            d.apps()?
+        };
         let clauses = plan::expand(&apps, clauses);
         if clauses.len() > 1 || clauses.first().is_some_and(|c| plan::later(&c.join(" "))) {
             match plan::compile(self, d, &apps, &clauses) {
@@ -632,7 +788,12 @@ impl Chat {
                         1 => "I ran only the first step.".to_owned(),
                         n => format!("I ran only the first {n} steps."),
                     };
-                    return Ok(format!("Step {} of {}, “{}”: {error} {note}", i + 1, clauses.len(), clauses[i].join(" ")));
+                    return Ok(format!(
+                        "Step {} of {}, “{}”: {error} {note}",
+                        i + 1,
+                        clauses.len(),
+                        clauses[i].join(" ")
+                    ));
                 }
             }
         }
@@ -652,7 +813,9 @@ impl Chat {
         for (i, clause) in clauses.iter().enumerate() {
             let phrase = clause.join(" ");
             let result = match live::parse(&apps, clause) {
-                Some(Command::Open(open)) if open.complete || self.started.get(i).is_some_and(|s| s.key == open.id) => {
+                Some(Command::Open(open))
+                    if open.complete || self.started.get(i).is_some_and(|s| s.key == open.id) =>
+                {
                     self.step(d, i, &Command::Open(open), clause)
                 }
                 Some(Command::Open(_)) | None => self.turn(d, &phrase),
@@ -690,8 +853,11 @@ impl Chat {
             }
         }
         if let Some(url) = crate::browser::direct(text) {
-            let page=crate::browser::read(url)?;
-            let answer=crate::browser::explain("Explain the content of this page.", &format!("[1] {page}"))?;
+            let page = crate::browser::read(url)?;
+            let answer = crate::browser::explain(
+                "Explain the content of this page.",
+                &format!("[1] {page}"),
+            )?;
             return Ok(format!("{answer}\n[1] {url}"));
         }
         if let Some(query) = crate::search::query(text) {
@@ -795,7 +961,11 @@ impl Chat {
         let phrase = phrase.strip_suffix(" please").unwrap_or(phrase);
         let question = phrase.trim_end_matches('?');
         if !legacy && window_names::inventory(question) {
-            return Ok(window_names::summary(&d.windows()?, &d.apps()?, !question.contains("how many") && !question.starts_with("count ")));
+            return Ok(window_names::summary(
+                &d.windows()?,
+                &d.apps()?,
+                !question.contains("how many") && !question.starts_with("count "),
+            ));
         }
         if !legacy && let Some(command) = desktop_commands::parse(phrase) {
             match command {
@@ -807,9 +977,12 @@ impl Chat {
                 CommandKind::Layout(floating) => return desktop_commands::layout(d, floating),
                 CommandKind::Scan(name) => {
                     let ws = d.windows()?;
-                    let apps=d.apps()?;
-                    let id = window_names::choose(name,&ws,&apps,self.last)?;
-                    let label=window_names::label(ws.iter().find(|w|w.id==id).ok_or("Window closed.")?,&apps);
+                    let apps = d.apps()?;
+                    let id = window_names::choose(name, &ws, &apps, self.last)?;
+                    let label = window_names::label(
+                        ws.iter().find(|w| w.id == id).ok_or("Window closed.")?,
+                        &apps,
+                    );
                     if ws.iter().any(|w| w.id == id && w.minimized) {
                         return Err("Restore that window before scanning.".into());
                     }
@@ -850,7 +1023,10 @@ impl Chat {
         }
         // Everything that can't be meant for the desktop is conversation, such as "tell a joke"
         // or "and in python?". "Make it shorter" only continues an answer.
-        let shorter = self.talking && phrase.starts_with("make it ") && !commandish(greeting) && !operations::defer(text);
+        let shorter = self.talking
+            && phrase.starts_with("make it ")
+            && !commandish(greeting)
+            && !operations::defer(text);
         let window = window_names::focus_query(phrase).is_some()
             || !self.talking && !matches!(follow_up(phrase, self.last), Ok(None));
         if talk(phrase) && talk(greeting) && !window || shorter {
@@ -861,29 +1037,56 @@ impl Chat {
         } else if let Some(name) = window_names::focus_query(phrase) {
             let windows = d.windows()?;
             let apps = d.apps()?;
-            Action::Focus { id: window_names::choose(name, &windows, &apps, self.last)? }
-        } else if let Some(("open"|"launch"|"start"|"run",name))=phrase.split_once(' ') {
-            let name = name.strip_prefix("a ").or_else(|| name.strip_prefix("the ")).unwrap_or(name);
-            let fresh = ["new ", "another ", "fresh "].iter().find_map(|p|name.strip_prefix(p));
+            Action::Focus {
+                id: window_names::choose(name, &windows, &apps, self.last)?,
+            }
+        } else if let Some(("open" | "launch" | "start" | "run", name)) = phrase.split_once(' ') {
+            let name = name
+                .strip_prefix("a ")
+                .or_else(|| name.strip_prefix("the "))
+                .unwrap_or(name);
+            let fresh = ["new ", "another ", "fresh "]
+                .iter()
+                .find_map(|p| name.strip_prefix(p));
             let key = live::squash(fresh.unwrap_or(name));
             let all = d.apps()?;
-            let mut matches:Vec<_> = all.iter().filter(|a|live::squash(&a.name)==key
-                || key=="terminal" && a.categories.iter().any(|c|c=="TerminalEmulator")).collect();
-            if matches.is_empty() { matches = live::kind(&all, &[key.clone()]); }
+            let mut matches: Vec<_> = all
+                .iter()
+                .filter(|a| {
+                    live::squash(&a.name) == key
+                        || key == "terminal" && a.categories.iter().any(|c| c == "TerminalEmulator")
+                })
+                .collect();
+            if matches.is_empty() {
+                matches = live::kind(&all, std::slice::from_ref(&key));
+            }
             // Words that an app lists for its search are only good enough for a suggestion.
             if matches.is_empty() {
-                matches = all.iter().filter(|a| key.len() > 2 && a.keywords.iter().any(|k| live::squash(k)==key)).collect();
+                matches = all
+                    .iter()
+                    .filter(|a| key.len() > 2 && a.keywords.iter().any(|k| live::squash(k) == key))
+                    .collect();
             }
             if !matches.is_empty() {
-                let mut reply = String::from(if matches.len() == 1 { "Did you mean this app? Reply with 1 to open it." }
-                    else { "Which app should I open? Reply with its number." });
-                for (i,app) in matches.into_iter().take(9).enumerate() {
-                    reply.push_str(&format!("\n{}. {} ({})",i+1,app.name,app.id.trim_end_matches(".desktop")));
+                let mut reply = String::from(if matches.len() == 1 {
+                    "Did you mean this app? Reply with 1 to open it."
+                } else {
+                    "Which app should I open? Reply with its number."
+                });
+                for (i, app) in matches.into_iter().take(9).enumerate() {
+                    reply.push_str(&format!(
+                        "\n{}. {} ({})",
+                        i + 1,
+                        app.name,
+                        app.id.trim_end_matches(".desktop")
+                    ));
                     self.choices.push((app.id.clone(), fresh.is_some()));
                 }
                 return Ok(reply);
             }
-            return Ok(format!("I couldn't match “{name}” to an installed app. Try its launcher name."));
+            return Ok(format!(
+                "I couldn't match “{name}” to an installed app. Try its launcher name."
+            ));
         } else if let Some(a) = preview::native(d, phrase)? {
             a
         } else {
@@ -933,25 +1136,39 @@ impl Chat {
         let action = outcome.action;
         let ws = outcome.windows;
         if outcome.verified == Some(false) {
-            return Ok(format!("I couldn't verify the request to {}.", describe(&action,&ws,&apps)));
+            return Ok(format!(
+                "I couldn't verify the request to {}.",
+                describe(&action, &ws, &apps)
+            ));
         }
         self.last = Some(id);
         if outcome.verified.is_none() {
-            return Ok(format!("Requested to {}.", describe(&action,&d.windows()?,&apps)));
+            return Ok(format!(
+                "Requested to {}.",
+                describe(&action, &d.windows()?, &apps)
+            ));
         }
-        let w = ws.iter().find(|w| w.id == id).ok_or("That window is no longer open.")?;
+        let w = ws
+            .iter()
+            .find(|w| w.id == id)
+            .ok_or("That window is no longer open.")?;
         let name = window_names::label(w, &apps);
         Ok(match action {
             Action::Focus { .. } => format!("Focused {name}."),
             Action::Minimize { .. } => format!("Minimized {name}."),
-            Action::Floating { enabled, .. } => format!("{name} is {}.", if enabled { "floating" } else { "tiled" }),
+            Action::Floating { enabled, .. } => {
+                format!("{name} is {}.", if enabled { "floating" } else { "tiled" })
+            }
             _ => unreachable!(),
         })
     }
 }
 
 pub fn run() -> io::Result<()> {
-    let mut chat = Chat { polite: true, ..Default::default() };
+    let mut chat = Chat {
+        polite: true,
+        ..Default::default()
+    };
     let mut desktop = Ferron::default();
     let mut lines = io::stdin().lock().lines();
     println!("Ferron: Hi! Desktop commands run locally. Type help for examples.");
@@ -987,17 +1204,33 @@ pub fn run() -> io::Result<()> {
 /// `{"live": TEXT, "idle": BOOL}` is an unfinished text and is answered with a `Live` object.
 /// It never leaves this computer.
 pub fn serve() -> io::Result<()> {
-    let chat = Chat { polite: true, ..Default::default() };
-    serve_lines(chat, &mut Ferron::default(), io::stdin().lock(), io::stdout())
+    let chat = Chat {
+        polite: true,
+        ..Default::default()
+    };
+    serve_lines(
+        chat,
+        &mut Ferron::default(),
+        io::stdin().lock(),
+        io::stdout(),
+    )
 }
 
-fn serve_lines(mut chat: Chat, d: &mut impl Desktop, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+fn serve_lines(
+    mut chat: Chat,
+    d: &mut impl Desktop,
+    input: impl BufRead,
+    mut output: impl Write,
+) -> io::Result<()> {
     for line in input.lines() {
         let request: serde_json::Value = serde_json::from_str(&line?).unwrap_or_default();
         if let Some(text) = request["live"].as_str() {
             let live = chat
                 .live(d, text, request["idle"] == true)
-                .unwrap_or_else(|error| Live { status: Some(error), complete: false });
+                .unwrap_or_else(|error| Live {
+                    status: Some(error),
+                    complete: false,
+                });
             writeln!(output, "{}", serde_json::to_string(&live)?)?;
             output.flush()?;
             continue;
@@ -1087,10 +1320,27 @@ mod tests {
     }
     #[test]
     fn everything_but_commands_is_conversation() {
-        for text in ["nice", "tell a joke", "i am bored", "blood language", "lunch ideas", "you are funny", "no not that"] {
+        for text in [
+            "nice",
+            "tell a joke",
+            "i am bored",
+            "blood language",
+            "lunch ideas",
+            "you are funny",
+            "no not that",
+        ] {
             assert!(talk(text), "{text}");
         }
-        for text in ["close", "firefox window", "clsoe firefox", "shutdown", "show desktop", "make it bigger", "terminal", "my password"] {
+        for text in [
+            "close",
+            "firefox window",
+            "clsoe firefox",
+            "shutdown",
+            "show desktop",
+            "make it bigger",
+            "terminal",
+            "my password",
+        ] {
             assert!(!talk(text), "{text}");
         }
     }
@@ -1098,7 +1348,13 @@ mod tests {
     fn serve_answers_each_line_and_remembers() {
         let input = b"\"call me sam\"\nnot json\n\"who am i?\"\n\"help\"\n";
         let mut output = Vec::new();
-        serve_lines(Chat::default(), &mut Ferron::default(), &input[..], &mut output).unwrap();
+        serve_lines(
+            Chat::default(),
+            &mut Ferron::default(),
+            &input[..],
+            &mut output,
+        )
+        .unwrap();
         let replies: Vec<String> = String::from_utf8(output)
             .unwrap()
             .lines()
@@ -1118,19 +1374,27 @@ mod tests {
     }
     #[test]
     fn monitor_commands_use_real_output_names() {
-        let (mut chat,mut d)=(Chat::default(),Fake::default());
-        chat.answer(&mut d,"open second screen").unwrap();
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        chat.answer(&mut d, "open second screen").unwrap();
         assert!(d.events[0].contains("DP-1"));
-        chat.live(&mut d,"open vscode",false).unwrap();
-        chat.answer(&mut d,"open VS Code on monitor 2").unwrap();
-        assert_eq!(d.events.iter().filter(|s|s.starts_with("open ")).count(),1);
+        chat.live(&mut d, "open vscode", false).unwrap();
+        chat.answer(&mut d, "open VS Code on monitor 2").unwrap();
+        assert_eq!(
+            d.events.iter().filter(|s| s.starts_with("open ")).count(),
+            1
+        );
         assert!(d.events.last().unwrap().contains("DP-1"));
-        chat.answer(&mut d,"move this window to monitor 1").unwrap();
+        chat.answer(&mut d, "move this window to monitor 1")
+            .unwrap();
         assert!(d.events.last().unwrap().contains("eDP-1"));
-        assert!(chat.answer(&mut d,"open Firefox on monitor 3").is_err());
-        assert_eq!(d.windows.len(),1);
-        for input in ["reboot","shut down","go to terminal go to folder aether in terminal and type codex"] {
-            assert_eq!(chat.live(&mut d,input,true).unwrap(),Live::default());
+        assert!(chat.answer(&mut d, "open Firefox on monitor 3").is_err());
+        assert_eq!(d.windows.len(), 1);
+        for input in [
+            "reboot",
+            "shut down",
+            "go to terminal go to folder aether in terminal and type codex",
+        ] {
+            assert_eq!(chat.live(&mut d, input, true).unwrap(), Live::default());
         }
     }
 
@@ -1140,32 +1404,67 @@ mod tests {
             Ok(())
         }
         fn settings_pages(&mut self) -> Result<Vec<ferron_ai::SettingsPage>> {
-            Ok([("Top Bar", "--topbar", "clock"), ("Sound", "--sound", "headphones"), ("Bluetooth", "--bluetooth", "headphones"),
-                ("Desktop & Dock", "--desktop-dock", "hotcorners"), ("Night Light", "--night-light", "blue light")]
-                .map(|(name, flag, word)| ferron_ai::SettingsPage {
-                    name: name.into(), flag: flag.into(), names: vec![flag[2..].into()], keywords: vec![word.into()],
-                }).into())
+            Ok([
+                ("Top Bar", "--topbar", "clock"),
+                ("Sound", "--sound", "headphones"),
+                ("Bluetooth", "--bluetooth", "headphones"),
+                ("Desktop & Dock", "--desktop-dock", "hotcorners"),
+                ("Night Light", "--night-light", "blue light"),
+            ]
+            .map(|(name, flag, word)| ferron_ai::SettingsPage {
+                name: name.into(),
+                flag: flag.into(),
+                names: vec![flag[2..].into()],
+                keywords: vec![word.into()],
+            })
+            .into())
         }
         fn open_url(&mut self, url: &str) -> Result<()> {
             self.events.push(url.into());
             Ok(())
         }
-        fn folders(&mut self, name: &str, inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+        fn folders(
+            &mut self,
+            name: &str,
+            inside: Option<&std::path::Path>,
+        ) -> Vec<std::path::PathBuf> {
             if let Some(inside) = inside {
-                return if name == "docs" { vec![inside.join(name)] } else { Vec::new() };
+                return if name == "docs" {
+                    vec![inside.join(name)]
+                } else {
+                    Vec::new()
+                };
             }
-            if name == "notes" { return vec!["/work/notes".into(), "/archive/old/notes".into()]; }
-            if name == "ridemap-rust" { return vec!["/home/me/Desktop/ridemap/ridemap-rust".into()]; }
-            if name.eq_ignore_ascii_case("jsip") { vec!["/work/jsip".into()] } else { Vec::new() }
+            if name == "notes" {
+                return vec!["/work/notes".into(), "/archive/old/notes".into()];
+            }
+            if name == "ridemap-rust" {
+                return vec!["/home/me/Desktop/ridemap/ridemap-rust".into()];
+            }
+            if name.eq_ignore_ascii_case("jsip") {
+                vec!["/work/jsip".into()]
+            } else {
+                Vec::new()
+            }
         }
-        fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
+        fn open_terminal(
+            &mut self,
+            app: &str,
+            folder: &std::path::Path,
+            command: Option<&str>,
+        ) -> Result<()> {
             self.launch(app)?;
-            *self.events.last_mut().unwrap() = format!("terminal {} {}", folder.display(), command.unwrap_or("-"));
+            *self.events.last_mut().unwrap() =
+                format!("terminal {} {}", folder.display(), command.unwrap_or("-"));
             Ok(())
         }
         fn projects(&mut self) -> Vec<ferron_ai::Project> {
             [("aether", true), ("site", false)]
-                .map(|(name, recent)| ferron_ai::Project { name: name.into(), path: format!("/home/me/{name}").into(), recent })
+                .map(|(name, recent)| ferron_ai::Project {
+                    name: name.into(),
+                    path: format!("/home/me/{name}").into(),
+                    recent,
+                })
                 .into()
         }
         fn open_folder(&mut self, app: &str, folder: &std::path::Path, reuse: bool) -> Result<()> {
@@ -1176,31 +1475,58 @@ mod tests {
                 self.launch(app)?;
                 *self.events.last_mut().unwrap() = format!("folder {name}");
             }
-            self.windows.last_mut().unwrap().title = Some(format!("main.rs - {name} - Visual Studio Code"));
+            self.windows.last_mut().unwrap().title =
+                Some(format!("main.rs - {name} - Visual Studio Code"));
             Ok(())
         }
-        fn outputs(&mut self) -> Result<Vec<String>> { Ok(vec!["eDP-1".into(),"DP-1".into()]) }
+        fn outputs(&mut self) -> Result<Vec<String>> {
+            Ok(vec!["eDP-1".into(), "DP-1".into()])
+        }
         fn windows(&mut self) -> Result<Vec<Target>> {
             Ok(self.windows.clone())
         }
         fn apps(&mut self) -> Result<Vec<ferron_ai::App>> {
-            Ok([("vscode", "Visual Studio Code"), ("org.mozilla.firefox", "Firefox"), ("io.example.Orbit", "Orbit Sketch"), ("Alacritty", "Terminal")]
-                .map(|(id, name)| ferron_ai::App {
-                    id: format!("{id}.desktop"), name: name.into(),
-                    categories: match id { "vscode" => vec!["IDE".into()], "io.example.Orbit" => vec!["Spreadsheet".into()], _ => Vec::new() },
-                    keywords: if id == "io.example.Orbit" { vec!["planets".into()] } else { Vec::new() },
-                    ..Default::default()
-                })
-                .into())
+            Ok([
+                ("vscode", "Visual Studio Code"),
+                ("org.mozilla.firefox", "Firefox"),
+                ("io.example.Orbit", "Orbit Sketch"),
+                ("Alacritty", "Terminal"),
+            ]
+            .map(|(id, name)| ferron_ai::App {
+                id: format!("{id}.desktop"),
+                name: name.into(),
+                categories: match id {
+                    "vscode" => vec!["IDE".into()],
+                    "io.example.Orbit" => vec!["Spreadsheet".into()],
+                    _ => Vec::new(),
+                },
+                keywords: if id == "io.example.Orbit" {
+                    vec!["planets".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            })
+            .into())
         }
         fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
-            let mut all: Vec<_> = (1..=2).map(|idx| ferron_ipc::Workspace {
-                id: if idx == 1 { 1 } else { 42 }, idx, name: None, output: Some("DP-1".into()),
-                is_active: idx == self.active.max(1), is_focused: idx == self.active.max(1),
-                is_urgent: false, active_window_id: None,
-            }).collect();
+            let mut all: Vec<_> = (1..=2)
+                .map(|idx| ferron_ipc::Workspace {
+                    id: if idx == 1 { 1 } else { 42 },
+                    idx,
+                    name: None,
+                    output: Some("DP-1".into()),
+                    is_active: idx == self.active.max(1),
+                    is_focused: idx == self.active.max(1),
+                    is_urgent: false,
+                    active_window_id: None,
+                })
+                .collect();
             all.push(ferron_ipc::Workspace {
-                id: 99, output: Some("eDP-1".into()), is_active: true, is_focused: false,
+                id: 99,
+                output: Some("eDP-1".into()),
+                is_active: true,
+                is_focused: false,
                 ..all[0].clone()
             });
             Ok(all)
@@ -1208,35 +1534,73 @@ mod tests {
         fn send(&mut self, action: Ipc) -> Result<()> {
             if !self.ignore_move {
                 match &action {
-                    Ipc::MoveWindowToMonitor { id: Some(id), output } => {
-                        self.windows.iter_mut().find(|w| w.id == *id).unwrap().workspace =
-                            Some(if output == "DP-1" { 1 } else { 99 });
+                    Ipc::MoveWindowToMonitor {
+                        id: Some(id),
+                        output,
+                    } => {
+                        self.windows
+                            .iter_mut()
+                            .find(|w| w.id == *id)
+                            .unwrap()
+                            .workspace = Some(if output == "DP-1" { 1 } else { 99 });
                     }
-                    Ipc::FocusWorkspace {reference: WorkspaceReferenceArg::Id(id)} => self.active = if *id == 42 {2} else {1},
-                    Ipc::MoveWindowToWorkspace {window_id: Some(id), reference: WorkspaceReferenceArg::Id(dest), ..} => {
-                        self.windows.iter_mut().find(|w| w.id == *id).unwrap().workspace = Some(*dest);
+                    Ipc::FocusWorkspace {
+                        reference: WorkspaceReferenceArg::Id(id),
+                    } => self.active = if *id == 42 { 2 } else { 1 },
+                    Ipc::MoveWindowToWorkspace {
+                        window_id: Some(id),
+                        reference: WorkspaceReferenceArg::Id(dest),
+                        ..
+                    } => {
+                        self.windows
+                            .iter_mut()
+                            .find(|w| w.id == *id)
+                            .unwrap()
+                            .workspace = Some(*dest);
                     }
                     _ => {}
                 }
             }
             self.events.push(match action {
-                Ipc::MoveWindowToWorkspace { window_id, reference, .. } => format!("move {window_id:?} {reference:?}"),
+                Ipc::MoveWindowToWorkspace {
+                    window_id,
+                    reference,
+                    ..
+                } => format!("move {window_id:?} {reference:?}"),
                 Ipc::CloseWindow { id: Some(id) } => {
                     self.windows.retain(|w| w.id != id);
                     format!("close {id}")
                 }
                 Ipc::FocusWindow { id } => {
-                    for w in &mut self.windows { w.focused = w.id==id; }
+                    for w in &mut self.windows {
+                        w.focused = w.id == id;
+                    }
                     format!("focus {id}")
                 }
                 Ipc::MinimizeWindow { id } => {
-                    self.windows.iter_mut().find(|w| w.id == id).unwrap().minimized = true;
+                    self.windows
+                        .iter_mut()
+                        .find(|w| w.id == id)
+                        .unwrap()
+                        .minimized = true;
                     format!("minimize {id}")
                 }
                 Ipc::MoveColumnToIndex { index } => {
-                    let from = self.windows.iter().find(|w| w.focused).and_then(|w| w.column).unwrap();
+                    let from = self
+                        .windows
+                        .iter()
+                        .find(|w| w.focused)
+                        .and_then(|w| w.column)
+                        .unwrap();
                     for w in &mut self.windows {
-                        w.column = w.column.map(|c| if c == from { index } else { c - usize::from(c > from) + usize::from(c - usize::from(c > from) >= index) });
+                        w.column = w.column.map(|c| {
+                            if c == from {
+                                index
+                            } else {
+                                c - usize::from(c > from)
+                                    + usize::from(c - usize::from(c > from) >= index)
+                            }
+                        });
                     }
                     format!("column {index}")
                 }
@@ -1244,7 +1608,7 @@ mod tests {
             });
             Ok(())
         }
-        fn launch_new(&mut self, id:&str) -> Result<()> {
+        fn launch_new(&mut self, id: &str) -> Result<()> {
             self.events.push("new".into());
             self.launch(id)
         }
@@ -1255,7 +1619,14 @@ mod tests {
             }
             self.windows.push(Target {
                 id: self.windows.len() as u64 + 1,
-                app_id: Some(match id { "vscode.desktop"=>"code", "org.mozilla.firefox.desktop"=>"firefox", other=>other.trim_end_matches(".desktop") }.into()),
+                app_id: Some(
+                    match id {
+                        "vscode.desktop" => "code",
+                        "org.mozilla.firefox.desktop" => "firefox",
+                        other => other.trim_end_matches(".desktop"),
+                    }
+                    .into(),
+                ),
                 title: None,
                 workspace: Some(1),
                 focused: true,
@@ -1281,13 +1652,25 @@ mod tests {
         }
         assert!(d.events.is_empty());
         let live = chat.live(&mut d, "open the vscode", false).unwrap();
-        assert_eq!((live.status.as_deref(), live.complete), (Some("Opening Visual Studio Code…"), false));
+        assert_eq!(
+            (live.status.as_deref(), live.complete),
+            (Some("Opening Visual Studio Code…"), false)
+        );
         assert_eq!(d.events, ["open vscode.desktop"]);
-        for text in ["open the vscode ", "open the vscode in", "Open the VS Code in tab"] {
+        for text in [
+            "open the vscode ",
+            "open the vscode in",
+            "Open the VS Code in tab",
+        ] {
             assert!(!chat.live(&mut d, text, true).unwrap().complete || text.ends_with(' '));
         }
-        chat.live(&mut d, "open the vscode in tab 2", false).unwrap();
-        assert!(chat.live(&mut d, "open the vscode in tab 2", true).unwrap().complete);
+        chat.live(&mut d, "open the vscode in tab 2", false)
+            .unwrap();
+        assert!(
+            chat.live(&mut d, "open the vscode in tab 2", true)
+                .unwrap()
+                .complete
+        );
         let reply = chat.answer(&mut d, "Open the VS Code in tab 2.").unwrap();
         assert_eq!(reply, "Visual Studio Code is open in tab 2.");
         assert_eq!(d.events, ["open vscode.desktop", "move Some(1) Id(42)"]);
@@ -1302,7 +1685,10 @@ mod tests {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         chat.answer(&mut d, "open vscode").unwrap();
         assert!(chat.live(&mut d, "in tab 2", true).unwrap().complete);
-        assert_eq!(chat.answer(&mut d, "In tab 2.").unwrap(), "Moved the window to tab 2.");
+        assert_eq!(
+            chat.answer(&mut d, "In tab 2.").unwrap(),
+            "Moved the window to tab 2."
+        );
         assert_eq!(d.events, ["open vscode.desktop", "move Some(1) Id(42)"]);
     }
 
@@ -1313,10 +1699,16 @@ mod tests {
         for (end, _) in text.char_indices() {
             chat.live(&mut d, &text[..end], false).unwrap();
         }
-        assert_eq!(d.events, ["open org.mozilla.firefox.desktop", "open vscode.desktop"]);
+        assert_eq!(
+            d.events,
+            ["open org.mozilla.firefox.desktop", "open vscode.desktop"]
+        );
         assert!(chat.live(&mut d, text, true).unwrap().complete);
         let reply = chat.answer(&mut d, text).unwrap();
-        assert_eq!(reply, "Opening Firefox. Opening Visual Studio Code. Minimized Visual Studio Code.");
+        assert_eq!(
+            reply,
+            "Opening Firefox. Opening Visual Studio Code. Minimized Visual Studio Code."
+        );
         assert_eq!(d.events[2..], ["minimize 2"]);
     }
 
@@ -1325,8 +1717,12 @@ mod tests {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         let start = Instant::now();
         chat.live(&mut d, "open vscode", false).unwrap();
-        chat.live(&mut d, "open vscode open firefox", false).unwrap();
-        assert_eq!(d.events, ["open vscode.desktop", "open org.mozilla.firefox.desktop"]);
+        chat.live(&mut d, "open vscode open firefox", false)
+            .unwrap();
+        assert_eq!(
+            d.events,
+            ["open vscode.desktop", "open org.mozilla.firefox.desktop"]
+        );
         // Windows that never appear must not hold up the answer.
         d.windows.clear();
         let reply = chat.answer(&mut d, "Open VS Code. Open Firefox.").unwrap();
@@ -1337,8 +1733,18 @@ mod tests {
     #[test]
     fn questions_and_cancelled_commands_do_nothing_early() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        for text in ["what is rust", "how do i open vscode", "don't open vscode", "close this window", "/ask open vscode"] {
-            assert_eq!(chat.live(&mut d, text, true).unwrap(), Live::default(), "{text}");
+        for text in [
+            "what is rust",
+            "how do i open vscode",
+            "don't open vscode",
+            "close this window",
+            "/ask open vscode",
+        ] {
+            assert_eq!(
+                chat.live(&mut d, text, true).unwrap(),
+                Live::default(),
+                "{text}"
+            );
         }
         assert!(d.events.is_empty());
     }
@@ -1350,7 +1756,10 @@ mod tests {
         serve_lines(Chat::default(), &mut d, &input[..], &mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         let lines: Vec<_> = output.lines().collect();
-        assert_eq!(lines[0], r#"{"status":"Opening Visual Studio Code…","complete":false}"#);
+        assert_eq!(
+            lines[0],
+            r#"{"status":"Opening Visual Studio Code…","complete":false}"#
+        );
         assert_eq!(lines[1], r#""Opening Visual Studio Code.""#);
         assert_eq!(d.events.len(), 1);
     }
@@ -1358,24 +1767,50 @@ mod tests {
     #[test]
     fn settings_pages_use_native_flags_once() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        for text in ["open topbar in settings", "can you open top bar settings?", "open settings top bar", "open sound in settings"] {
-            assert_eq!(chat.live(&mut d,text,true).unwrap(),Live::default());
-            assert!(chat.answer(&mut d,text).unwrap().contains("Ferron Settings"));
+        for text in [
+            "open topbar in settings",
+            "can you open top bar settings?",
+            "open settings top bar",
+            "open sound in settings",
+        ] {
+            assert_eq!(chat.live(&mut d, text, true).unwrap(), Live::default());
+            assert!(
+                chat.answer(&mut d, text)
+                    .unwrap()
+                    .contains("Ferron Settings")
+            );
         }
-        assert_eq!(d.events, ["--topbar","--topbar","--topbar","--sound"]);
+        assert_eq!(d.events, ["--topbar", "--topbar", "--topbar", "--sound"]);
     }
 
     #[test]
     fn a_number_goes_on_with_the_last_command() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         // The same way as in the island: first while typing, then the finished text.
-        assert!(chat.live(&mut d, "go to workspace 2", true).unwrap().complete);
-        assert_eq!(chat.answer(&mut d, "go to workspace 2").unwrap(), "Switched to workspace 2.");
+        assert!(
+            chat.live(&mut d, "go to workspace 2", true)
+                .unwrap()
+                .complete
+        );
+        assert_eq!(
+            chat.answer(&mut d, "go to workspace 2").unwrap(),
+            "Switched to workspace 2."
+        );
         assert!(chat.live(&mut d, "1", true).unwrap().complete);
-        assert_eq!(chat.answer(&mut d, "1").unwrap(), "Switched to workspace 1.");
-        assert_eq!(chat.answer(&mut d, "next").unwrap(), "Switched to workspace 2.");
+        assert_eq!(
+            chat.answer(&mut d, "1").unwrap(),
+            "Switched to workspace 1."
+        );
+        assert_eq!(
+            chat.answer(&mut d, "next").unwrap(),
+            "Switched to workspace 2."
+        );
         chat.answer(&mut d, "open firefox").unwrap();
-        assert!(!chat.answer(&mut d, "1").is_ok_and(|r| r.contains("workspace")));
+        assert!(
+            !chat
+                .answer(&mut d, "1")
+                .is_ok_and(|r| r.contains("workspace"))
+        );
     }
 
     #[test]
@@ -1388,42 +1823,97 @@ mod tests {
         chat.pending_browse = Some("aether".into());
         assert_eq!(chat.answer(&mut d, "no").unwrap(), "Okay.");
         let _ = chat.answer(&mut d, "yes");
-        assert_eq!(d.events, ["https://duckduckgo.com/?q=rust+%26+c", "https://duckduckgo.com/?q=aether"]);
+        assert_eq!(
+            d.events,
+            [
+                "https://duckduckgo.com/?q=rust+%26+c",
+                "https://duckduckgo.com/?q=aether"
+            ]
+        );
     }
 
     #[test]
     fn opens_a_terminal_in_a_folder_and_runs_a_command() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        assert!(chat.answer(&mut d, "open terminal in path jsip and run this command").unwrap().starts_with("Which command"));
-        assert_eq!(chat.live(&mut d, "npm start", true).unwrap(), Live::default());
+        assert!(
+            chat.answer(&mut d, "open terminal in path jsip and run this command")
+                .unwrap()
+                .starts_with("Which command")
+        );
+        assert_eq!(
+            chat.live(&mut d, "npm start", true).unwrap(),
+            Live::default()
+        );
         chat.answer(&mut d, "npm start").unwrap();
-        chat.answer(&mut d, "Open terminal in JSIP and run cargo run --bin MyApp.").unwrap();
-        assert_eq!(d.events, ["terminal /work/jsip npm start", "terminal /work/jsip cargo run --bin MyApp"]);
+        chat.answer(
+            &mut d,
+            "Open terminal in JSIP and run cargo run --bin MyApp.",
+        )
+        .unwrap();
+        assert_eq!(
+            d.events,
+            [
+                "terminal /work/jsip npm start",
+                "terminal /work/jsip cargo run --bin MyApp"
+            ]
+        );
         d.events.clear();
-        assert!(chat.answer(&mut d, "open terminal in there and run rm -rf build").unwrap().ends_with("Say yes or cancel."));
+        assert!(
+            chat.answer(&mut d, "open terminal in there and run rm -rf build")
+                .unwrap()
+                .ends_with("Say yes or cancel.")
+        );
         chat.answer(&mut d, "cancel").unwrap();
         assert!(d.events.is_empty());
-        chat.answer(&mut d, "open terminal in jsip and run rm -rf build").unwrap();
+        chat.answer(&mut d, "open terminal in jsip and run rm -rf build")
+            .unwrap();
         chat.answer(&mut d, "open firefox").unwrap();
         // The question is gone after another command.
         let _ = chat.answer(&mut d, "yes");
         assert_eq!(d.events, ["open org.mozilla.firefox.desktop"]);
         d.events.clear();
-        let reply = chat.answer(&mut d, "open terminal in jsip and split with firefox").unwrap();
+        let reply = chat
+            .answer(&mut d, "open terminal in jsip and split with firefox")
+            .unwrap();
         assert_eq!(steps(&d), ["terminal /work/jsip -"], "{reply}");
         assert!(reply.contains("side by side"), "{reply}");
         d.events.clear();
-        chat.answer(&mut d, "open terminal in docs inside the jsip").unwrap();
-        chat.answer(&mut d, "open terminal in the docs folder of jsip and run ls").unwrap();
-        assert_eq!(d.events, ["terminal /work/jsip/docs -", "terminal /work/jsip/docs ls"]);
-        assert!(chat.answer(&mut d, "open terminal in src in jsip").unwrap_err().contains("“src” in /work/jsip"));
-        assert!(chat.answer(&mut d, "open terminal in music").unwrap_err().contains("couldn't find"));
+        chat.answer(&mut d, "open terminal in docs inside the jsip")
+            .unwrap();
+        chat.answer(
+            &mut d,
+            "open terminal in the docs folder of jsip and run ls",
+        )
+        .unwrap();
+        assert_eq!(
+            d.events,
+            ["terminal /work/jsip/docs -", "terminal /work/jsip/docs ls"]
+        );
+        assert!(
+            chat.answer(&mut d, "open terminal in src in jsip")
+                .unwrap_err()
+                .contains("“src” in /work/jsip")
+        );
+        assert!(
+            chat.answer(&mut d, "open terminal in music")
+                .unwrap_err()
+                .contains("couldn't find")
+        );
     }
 
     /// The steps that matter, without the layout details of a split.
     fn steps(d: &Fake) -> Vec<&str> {
-        d.events.iter().map(String::as_str)
-            .filter(|e| ["open", "new", "folder", "terminal", "--", "minimize", "close"].iter().any(|p| e.starts_with(p))).collect()
+        d.events
+            .iter()
+            .map(String::as_str)
+            .filter(|e| {
+                [
+                    "open", "new", "folder", "terminal", "--", "minimize", "close",
+                ]
+                .iter()
+                .any(|p| e.starts_with(p))
+            })
+            .collect()
     }
 
     #[test]
@@ -1431,24 +1921,50 @@ mod tests {
         let text = "Open VS Code, load my project and split with terminal.";
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         chat.answer(&mut d, text).unwrap();
-        assert_eq!(steps(&d), ["folder aether", "new", "open Alacritty.desktop"]);
+        assert_eq!(
+            steps(&d),
+            ["folder aether", "new", "open Alacritty.desktop"]
+        );
         let text = "Open VS Code, open my project and split with terminal.";
         // Everything at once.
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         assert!(chat.live(&mut d, text, true).unwrap().complete);
         assert!(d.events.is_empty());
         let reply = chat.answer(&mut d, text).unwrap();
-        assert_eq!(steps(&d), ["folder aether", "new", "open Alacritty.desktop"], "{reply}");
-        assert!(reply.contains("Opened aether in Visual Studio Code.") && reply.contains("Terminal are side by side"), "{reply}");
-        assert_eq!(d.windows.iter().map(|w| w.column).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        assert_eq!(
+            steps(&d),
+            ["folder aether", "new", "open Alacritty.desktop"],
+            "{reply}"
+        );
+        assert!(
+            reply.contains("Opened aether in Visual Studio Code.")
+                && reply.contains("Terminal are side by side"),
+            "{reply}"
+        );
+        assert_eq!(
+            d.windows.iter().map(|w| w.column).collect::<Vec<_>>(),
+            [Some(1), Some(2)]
+        );
         // Heard word by word. The editor starts early and then shows the project.
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        for part in ["Open VS Code,", "Open VS Code, open my", "Open VS Code, open my project"] {
+        for part in [
+            "Open VS Code,",
+            "Open VS Code, open my",
+            "Open VS Code, open my project",
+        ] {
             chat.live(&mut d, part, false).unwrap();
         }
         assert_eq!(d.events, ["open vscode.desktop"]);
         chat.answer(&mut d, text).unwrap();
-        assert_eq!(steps(&d), ["open vscode.desktop", "folder aether here", "new", "open Alacritty.desktop"]);
+        assert_eq!(
+            steps(&d),
+            [
+                "open vscode.desktop",
+                "folder aether here",
+                "new",
+                "open Alacritty.desktop"
+            ]
+        );
         assert_eq!(d.windows.len(), 2);
     }
 
@@ -1460,29 +1976,57 @@ mod tests {
         d.events.clear();
         let reply = chat.answer(&mut d, "split firefox and terminal").unwrap();
         assert!(steps(&d).is_empty(), "{reply}");
-        assert_eq!(d.windows.iter().map(|w| w.column).collect::<Vec<_>>(), [Some(2), Some(1)], "{reply}");
+        assert_eq!(
+            d.windows.iter().map(|w| w.column).collect::<Vec<_>>(),
+            [Some(2), Some(1)],
+            "{reply}"
+        );
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        let reply = chat.answer(&mut d, "open firefox and vs code and split them").unwrap();
-        assert_eq!(steps(&d), ["open org.mozilla.firefox.desktop", "open vscode.desktop"], "{reply}");
-        assert!(reply.contains("Firefox and Visual Studio Code are side by side"), "{reply}");
+        let reply = chat
+            .answer(&mut d, "open firefox and vs code and split them")
+            .unwrap();
+        assert_eq!(
+            steps(&d),
+            ["open org.mozilla.firefox.desktop", "open vscode.desktop"],
+            "{reply}"
+        );
+        assert!(
+            reply.contains("Firefox and Visual Studio Code are side by side"),
+            "{reply}"
+        );
     }
 
     #[test]
     fn a_plan_is_checked_before_it_starts() {
         for (text, why) in [
-            ("open firefox and then open the music project", "couldn't find a project"),
+            (
+                "open firefox and then open the music project",
+                "couldn't find a project",
+            ),
             ("open firefox, make coffee", "don't know how"),
             ("open firefox, open nothing", "couldn't match"),
             ("close firefox and open terminal", "last step"),
         ] {
             let (mut chat, mut d) = (Chat::default(), Fake::default());
             let reply = chat.answer(&mut d, text).unwrap();
-            assert!(reply.contains(why) && reply.contains("didn't start any step"), "{text}: {reply}");
+            assert!(
+                reply.contains(why) && reply.contains("didn't start any step"),
+                "{text}: {reply}"
+            );
             assert!(d.events.is_empty(), "{text}");
         }
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        let reply = chat.answer(&mut d, "open sound settings, open firefox, minimize it and close firefox").unwrap();
-        assert_eq!(steps(&d), ["--sound", "open org.mozilla.firefox.desktop", "minimize 1"], "{reply}");
+        let reply = chat
+            .answer(
+                &mut d,
+                "open sound settings, open firefox, minimize it and close firefox",
+            )
+            .unwrap();
+        assert_eq!(
+            steps(&d),
+            ["--sound", "open org.mozilla.firefox.desktop", "minimize 1"],
+            "{reply}"
+        );
         assert!(reply.ends_with("Say yes or cancel."), "{reply}");
         chat.answer(&mut d, "yes").unwrap();
         assert!(d.windows.is_empty());
@@ -1491,17 +2035,37 @@ mod tests {
     #[test]
     fn finds_new_pages_and_kinds_of_apps() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
-        for text in ["open night light settings", "open blue light in settings", "open desktop and dock settings"] {
-            assert!(chat.answer(&mut d, text).unwrap().contains("Ferron Settings"), "{text}");
+        for text in [
+            "open night light settings",
+            "open blue light in settings",
+            "open desktop and dock settings",
+        ] {
+            assert!(
+                chat.answer(&mut d, text)
+                    .unwrap()
+                    .contains("Ferron Settings"),
+                "{text}"
+            );
         }
-        assert_eq!(d.events, ["--night-light", "--night-light", "--desktop-dock"]);
-        assert!(chat.answer(&mut d, "open headphones settings").unwrap_err().contains("Sound and Bluetooth"));
+        assert_eq!(
+            d.events,
+            ["--night-light", "--night-light", "--desktop-dock"]
+        );
+        assert!(
+            chat.answer(&mut d, "open headphones settings")
+                .unwrap_err()
+                .contains("Sound and Bluetooth")
+        );
         d.events.clear();
         chat.live(&mut d, "open spreadsheet", false).unwrap();
         assert!(d.events.is_empty());
         chat.answer(&mut d, "open a spreadsheet").unwrap();
         assert_eq!(d.events, ["open io.example.Orbit.desktop"]);
-        assert!(chat.answer(&mut d, "open planets").unwrap().contains("Orbit Sketch"));
+        assert!(
+            chat.answer(&mut d, "open planets")
+                .unwrap()
+                .contains("Orbit Sketch")
+        );
         assert_eq!(d.events.len(), 1);
         chat.answer(&mut d, "1").unwrap();
         assert_eq!(d.events.len(), 2);
@@ -1513,40 +2077,45 @@ mod tests {
         d.launch("EpicGamesLauncher.exe.desktop").unwrap();
         d.windows[0].title = Some("Epic Games Launcher".into());
         let request = "close Epic Games Launcher";
-        assert_eq!(chat.live(&mut d,request,true).unwrap(),Live::default());
-        assert!(chat.answer(&mut d,request).unwrap().contains("Say yes"));
-        chat.answer(&mut d,"cancel").unwrap();
-        assert_eq!(d.windows.len(),1);
-        chat.answer(&mut d,"close epic").unwrap();
+        assert_eq!(chat.live(&mut d, request, true).unwrap(), Live::default());
+        assert!(chat.answer(&mut d, request).unwrap().contains("Say yes"));
+        chat.answer(&mut d, "cancel").unwrap();
+        assert_eq!(d.windows.len(), 1);
+        chat.answer(&mut d, "close epic").unwrap();
         d.windows[0].title = None;
-        assert!(chat.answer(&mut d,"yes").is_err());
-        chat.answer(&mut d,request).unwrap();
+        assert!(chat.answer(&mut d, "yes").is_err());
+        chat.answer(&mut d, request).unwrap();
         d.launch("Alacritty.desktop").unwrap();
-        assert!(chat.answer(&mut d,"yes").unwrap().starts_with("Closed"));
-        assert_eq!(d.windows.len(),1);
-        assert_eq!(d.windows[0].id,2);
+        assert!(chat.answer(&mut d, "yes").unwrap().starts_with("Closed"));
+        assert_eq!(d.windows.len(), 1);
+        assert_eq!(d.windows[0].id, 2);
     }
 
     #[test]
     fn terminal_folder_choices() {
-        let (mut chat,mut d)=(Chat::default(),Fake::default());
-        chat.answer(&mut d,"open ridemap-rust path in the terminal").unwrap();
-        assert_eq!(d.events, ["terminal /home/me/Desktop/ridemap/ridemap-rust -"]);
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        chat.answer(&mut d, "open ridemap-rust path in the terminal")
+            .unwrap();
+        assert_eq!(
+            d.events,
+            ["terminal /home/me/Desktop/ridemap/ridemap-rust -"]
+        );
         d.events.clear();
         let ask = "open notes in the terminal";
-        let reply=chat.answer(&mut d,ask).unwrap();
+        let reply = chat.answer(&mut d, ask).unwrap();
         assert!(reply.contains("1. /work/notes") && reply.contains("2. /archive/old/notes"));
-        chat.answer(&mut d,"4").unwrap();
+        chat.answer(&mut d, "4").unwrap();
         assert!(d.events.is_empty());
-        chat.answer(&mut d,"the second one").unwrap();
+        chat.answer(&mut d, "the second one").unwrap();
         assert_eq!(d.events, ["terminal /archive/old/notes -"]);
-        chat.answer(&mut d,ask).unwrap();
-        chat.answer(&mut d,"cancel").unwrap();
-        assert_eq!(d.events.len(),1);
-        chat.answer(&mut d,"open terminal in notes and run rm -rf build").unwrap();
-        chat.answer(&mut d,"1").unwrap();
-        assert_eq!(d.events.len(),1);
-        chat.answer(&mut d,"cancel").unwrap();
+        chat.answer(&mut d, ask).unwrap();
+        chat.answer(&mut d, "cancel").unwrap();
+        assert_eq!(d.events.len(), 1);
+        chat.answer(&mut d, "open terminal in notes and run rm -rf build")
+            .unwrap();
+        chat.answer(&mut d, "1").unwrap();
+        assert_eq!(d.events.len(), 1);
+        chat.answer(&mut d, "cancel").unwrap();
     }
 
     #[test]
@@ -1578,7 +2147,9 @@ mod tests {
     fn another_terminal_moves_only_the_new_window() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         d.launch("Alacritty.desktop").unwrap();
-        let answer = chat.answer(&mut d, "open another terminal on workspace 2").unwrap();
+        let answer = chat
+            .answer(&mut d, "open another terminal on workspace 2")
+            .unwrap();
         assert_eq!(answer, "Terminal is open in tab 2.");
         assert_eq!(d.windows.len(), 2);
         assert_eq!(d.windows[0].workspace, Some(1));
@@ -1591,38 +2162,78 @@ mod tests {
 
     #[test]
     fn catalog_windows_and_workspace_language() {
-        let (mut chat,mut d)=(Chat::default(),Fake::default());
-        chat.answer(&mut d,"open Orbit Sketch").unwrap();
-        chat.answer(&mut d,"open terminal").unwrap();
-        chat.answer(&mut d,"open new terminal").unwrap();
-        assert_eq!(d.events,["open io.example.Orbit.desktop","open Alacritty.desktop","new","open Alacritty.desktop"]);
-        d.windows[1].title=Some("Codex".into());
-        d.windows[2].title=Some("btop".into());
-        assert_eq!(chat.answer(&mut d,"how many apps are opened?").unwrap(),"2 apps are open across 3 windows.");
-        assert!(chat.answer(&mut d,"the other one").unwrap().contains("Codex"));
-        assert!(chat.answer(&mut d,"switch to the other terminal").unwrap().contains("btop"));
-        assert!(chat.answer(&mut d,"focus Codex").unwrap().contains("Codex"));
-        assert!(chat.answer(&mut d,"focus the second terminal").unwrap().contains("btop"));
-        let list=chat.answer(&mut d,"what apps are open?").unwrap();
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        chat.answer(&mut d, "open Orbit Sketch").unwrap();
+        chat.answer(&mut d, "open terminal").unwrap();
+        chat.answer(&mut d, "open new terminal").unwrap();
+        assert_eq!(
+            d.events,
+            [
+                "open io.example.Orbit.desktop",
+                "open Alacritty.desktop",
+                "new",
+                "open Alacritty.desktop"
+            ]
+        );
+        d.windows[1].title = Some("Codex".into());
+        d.windows[2].title = Some("btop".into());
+        assert_eq!(
+            chat.answer(&mut d, "how many apps are opened?").unwrap(),
+            "2 apps are open across 3 windows."
+        );
+        assert!(
+            chat.answer(&mut d, "the other one")
+                .unwrap()
+                .contains("Codex")
+        );
+        assert!(
+            chat.answer(&mut d, "switch to the other terminal")
+                .unwrap()
+                .contains("btop")
+        );
+        assert!(
+            chat.answer(&mut d, "focus Codex")
+                .unwrap()
+                .contains("Codex")
+        );
+        assert!(
+            chat.answer(&mut d, "focus the second terminal")
+                .unwrap()
+                .contains("btop")
+        );
+        let list = chat.answer(&mut d, "what apps are open?").unwrap();
         assert!(list.contains("Terminal — Codex") && !list.contains('#'));
-        for phrase in ["switching to 2 workspace","switch to the second workspace","workspace 2","go to 2nd desktop","take me to workspace two"] {
-            assert_eq!(chat.answer(&mut d,phrase).unwrap(),"Switched to workspace 2.", "{phrase}");
+        for phrase in [
+            "switching to 2 workspace",
+            "switch to the second workspace",
+            "workspace 2",
+            "go to 2nd desktop",
+            "take me to workspace two",
+        ] {
+            assert_eq!(
+                chat.answer(&mut d, phrase).unwrap(),
+                "Switched to workspace 2.",
+                "{phrase}"
+            );
         }
     }
 
     #[test]
     fn preview_uses_the_title_and_does_not_expose_the_id() {
-        let mut d=Fake::default();
+        let mut d = Fake::default();
         d.launch("Alacritty.desktop").unwrap();
-        d.windows[0].title=Some("btop".into());
-        d.windows[0].id=57;
-        let apps=d.apps().unwrap();
-        assert_eq!(describe(&Action::Focus{id:57}, &d.windows,&apps),"focus Terminal — btop");
-        let mut chat=Chat::default();
-        let count=d.events.len();
-        let response=chat.answer(&mut d,"open imaginaryapp").unwrap();
+        d.windows[0].title = Some("btop".into());
+        d.windows[0].id = 57;
+        let apps = d.apps().unwrap();
+        assert_eq!(
+            describe(&Action::Focus { id: 57 }, &d.windows, &apps),
+            "focus Terminal — btop"
+        );
+        let mut chat = Chat::default();
+        let count = d.events.len();
+        let response = chat.answer(&mut d, "open imaginaryapp").unwrap();
         assert!(!response.contains("Preview"));
-        assert_eq!(d.events.len(),count);
+        assert_eq!(d.events.len(), count);
     }
 
     #[test]

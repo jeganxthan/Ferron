@@ -1,7 +1,10 @@
 //! Speech models and preferences. Shared between Ferron Settings and the assistant.
 #![allow(dead_code)] // Each side uses part of it.
 use serde::{Deserialize, Serialize};
-use std::{env, fs, io, path::{Path, PathBuf}};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -122,6 +125,7 @@ pub fn download(id: &str) -> Option<&'static Download> {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Engine {
     pub local: String,
     /// What the user calls the custom API.
@@ -132,20 +136,6 @@ pub struct Engine {
     /// Only used for speaking.
     pub voice: String,
     pub has_key: bool,
-}
-
-impl Default for Engine {
-    fn default() -> Self {
-        Self {
-            local: String::new(),
-            name: String::new(),
-            custom: false,
-            endpoint: String::new(),
-            model: String::new(),
-            voice: String::new(),
-            has_key: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -204,7 +194,10 @@ pub fn read(ai: &Path) -> io::Result<Voice> {
         // APIs saved before they had names.
         if !engine.endpoint.is_empty() && engine.name.is_empty() {
             engine.name = engine.model.clone();
-            let api = Engine { custom: true, ..engine.clone() };
+            let api = Engine {
+                custom: true,
+                ..engine.clone()
+            };
             voice.apis_mut(kind).push(api);
         }
     }
@@ -218,10 +211,12 @@ pub fn runtime_dir() -> PathBuf {
     home().join(".local/lib/ferron/speech")
 }
 pub fn models_dir(kind: Kind) -> PathBuf {
-    home().join(".local/share/ferron/ai/voice").join(match kind {
-        Kind::Listen => "listen",
-        Kind::Speak => "speak",
-    })
+    home()
+        .join(".local/share/ferron/ai/voice")
+        .join(match kind {
+            Kind::Listen => "listen",
+            Kind::Speak => "speak",
+        })
 }
 pub fn runtime_ready() -> bool {
     runtime_dir().join("bin/sherpa-onnx-offline").is_file()
@@ -251,11 +246,13 @@ pub fn arguments(kind: Kind, dir: &Path) -> Option<Vec<String>> {
     // Prefer the smaller quantized weights when both are there.
     files.sort_by_key(|f| (!f.contains("int8"), f.clone()));
     let find = |test: &dyn Fn(&str) -> bool| {
-        files.iter().find(|f| test(f)).map(|f| dir.join(f).display().to_string())
+        files
+            .iter()
+            .find(|f| test(f))
+            .map(|f| dir.join(f).display().to_string())
     };
-    let model = |part: &str| {
-        find(&|f| f.contains(part) && (f.ends_with(".onnx") || f.ends_with(".ort")))
-    };
+    let model =
+        |part: &str| find(&|f| f.contains(part) && (f.ends_with(".onnx") || f.ends_with(".ort")));
     let arg = |name: &str, value: String| format!("--{name}={value}");
     let tokens = find(&|f| f.ends_with("tokens.txt"))?;
     let mut args;
@@ -288,7 +285,10 @@ pub fn arguments(kind: Kind, dir: &Path) -> Option<Vec<String>> {
             args = vec![
                 arg(&format!("{family}-model"), model("")?),
                 arg(&format!("{family}-tokens"), tokens),
-                arg(&format!("{family}-data-dir"), find(&|f| f == "espeak-ng-data")?),
+                arg(
+                    &format!("{family}-data-dir"),
+                    find(&|f| f == "espeak-ng-data")?,
+                ),
             ];
             if let Some(voices) = find(&|f| f == "voices.bin") {
                 args.push(arg(&format!("{family}-voices"), voices));
@@ -301,7 +301,11 @@ pub fn arguments(kind: Kind, dir: &Path) -> Option<Vec<String>> {
 /// The function id of a speech model hosted by NVIDIA. These use Riva instead of
 /// the OpenAI-compatible endpoints.
 pub fn nvidia_function(endpoint: &str) -> Option<&str> {
-    let host = endpoint.trim().strip_prefix("https://")?.split('/').next()?;
+    let host = endpoint
+        .trim()
+        .strip_prefix("https://")?
+        .split('/')
+        .next()?;
     let id = host.strip_suffix(".invocation.api.nvcf.nvidia.com")?;
     (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')).then_some(id)
 }
@@ -356,7 +360,11 @@ pub fn api_url(kind: Kind, endpoint: &str) -> String {
         Kind::Speak => "/audio/speech",
     };
     let base = endpoint.trim().trim_end_matches('/');
-    if base.ends_with(path) { base.into() } else { format!("{base}{path}") }
+    if base.ends_with(path) {
+        base.into()
+    } else {
+        format!("{base}{path}")
+    }
 }
 
 #[cfg(test)]
@@ -366,13 +374,62 @@ mod tests {
     fn recognizes_models_by_their_files() {
         let root = env::temp_dir().join(format!("ferron-voice-{}", std::process::id()));
         for (kind, name, files, expected) in [
-            (Kind::Listen, "moonshine", &["encoder_model.ort", "decoder_model_merged.ort", "tokens.txt"][..], "--moonshine-encoder="),
-            (Kind::Listen, "parakeet", &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"], "--joiner="),
-            (Kind::Listen, "whisper", &["tiny-encoder.onnx", "tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt"], "--whisper-encoder="),
-            (Kind::Listen, "sense", &["model.int8.onnx", "tokens.txt"], "--sense-voice-model="),
-            (Kind::Speak, "piper", &["en.onnx", "en.onnx.json", "tokens.txt", "espeak-ng-data"], "--vits-model="),
-            (Kind::Speak, "kokoro-x", &["model.onnx", "voices.bin", "tokens.txt", "espeak-ng-data"], "--kokoro-voices="),
-            (Kind::Speak, "kitten-x", &["model.onnx", "voices.bin", "tokens.txt", "espeak-ng-data"], "--kitten-voices="),
+            (
+                Kind::Listen,
+                "moonshine",
+                &[
+                    "encoder_model.ort",
+                    "decoder_model_merged.ort",
+                    "tokens.txt",
+                ][..],
+                "--moonshine-encoder=",
+            ),
+            (
+                Kind::Listen,
+                "parakeet",
+                &[
+                    "encoder.int8.onnx",
+                    "decoder.int8.onnx",
+                    "joiner.int8.onnx",
+                    "tokens.txt",
+                ],
+                "--joiner=",
+            ),
+            (
+                Kind::Listen,
+                "whisper",
+                &[
+                    "tiny-encoder.onnx",
+                    "tiny-encoder.int8.onnx",
+                    "tiny-decoder.int8.onnx",
+                    "tiny-tokens.txt",
+                ],
+                "--whisper-encoder=",
+            ),
+            (
+                Kind::Listen,
+                "sense",
+                &["model.int8.onnx", "tokens.txt"],
+                "--sense-voice-model=",
+            ),
+            (
+                Kind::Speak,
+                "piper",
+                &["en.onnx", "en.onnx.json", "tokens.txt", "espeak-ng-data"],
+                "--vits-model=",
+            ),
+            (
+                Kind::Speak,
+                "kokoro-x",
+                &["model.onnx", "voices.bin", "tokens.txt", "espeak-ng-data"],
+                "--kokoro-voices=",
+            ),
+            (
+                Kind::Speak,
+                "kitten-x",
+                &["model.onnx", "voices.bin", "tokens.txt", "espeak-ng-data"],
+                "--kitten-voices=",
+            ),
         ] {
             let dir = root.join(name);
             fs::create_dir_all(&dir).unwrap();
@@ -382,7 +439,11 @@ mod tests {
             }
             let args = arguments(kind, &dir).unwrap();
             assert!(args.iter().any(|a| a.starts_with(expected)), "{args:?}");
-            assert!(!args.iter().any(|a| a.ends_with(".json") || a.ends_with("encoder.onnx")));
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.ends_with(".json") || a.ends_with("encoder.onnx"))
+            );
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -391,9 +452,16 @@ mod tests {
         let dir = env::temp_dir().join(format!("ferron-voice-old-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let ai = dir.join("ai.json");
-        fs::write(path(&ai), r#"{"speak":{"custom":true,"endpoint":"https://x.test","model":"tts"}}"#).unwrap();
+        fs::write(
+            path(&ai),
+            r#"{"speak":{"custom":true,"endpoint":"https://x.test","model":"tts"}}"#,
+        )
+        .unwrap();
         let voice = read(&ai).unwrap();
-        assert_eq!((voice.speak.name.as_str(), voice.apis(Kind::Speak)), ("tts", &[voice.speak.clone()][..]));
+        assert_eq!(
+            (voice.speak.name.as_str(), voice.apis(Kind::Speak)),
+            ("tts", &[voice.speak.clone()][..])
+        );
         assert!(voice.listen_apis.is_empty());
         fs::write(path(&ai), serde_json::to_vec(&voice).unwrap()).unwrap();
         assert_eq!(read(&ai).unwrap(), voice);
@@ -406,7 +474,10 @@ mod tests {
             let url = format!("https://{id}.invocation.api.nvcf.nvidia.com{end}");
             assert_eq!(nvidia_function(&url), Some(id));
         }
-        for url in ["https://api.openai.com/v1", "https://evil.test/a.invocation.api.nvcf.nvidia.com"] {
+        for url in [
+            "https://api.openai.com/v1",
+            "https://evil.test/a.invocation.api.nvcf.nvidia.com",
+        ] {
             assert_eq!(nvidia_function(url), None);
         }
     }
@@ -415,9 +486,18 @@ mod tests {
         for (url, expected) in [
             ("https://api.fish.audio/v1/tts", Provider::Fish),
             ("https://api.elevenlabs.io", Provider::ElevenLabs),
-            ("https://api.groq.com/openai/v1/audio/transcriptions", Provider::OpenAi),
-            ("https://generativelanguage.googleapis.com/v1beta/openai", Provider::OpenAi),
-            ("https://generativelanguage.googleapis.com/v1beta", Provider::Gemini),
+            (
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                Provider::OpenAi,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                Provider::OpenAi,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta",
+                Provider::Gemini,
+            ),
             ("http://127.0.0.1:8000/v1", Provider::OpenAi),
             ("https://x.test/https://api.fish.audio", Provider::OpenAi),
         ] {
@@ -433,7 +513,10 @@ mod tests {
             assert_eq!(download(&missing.engine(kind).local).unwrap().kind, kind);
         }
         for endpoint in ["https://x.test/v1/", "https://x.test/v1/audio/speech"] {
-            assert_eq!(api_url(Kind::Speak, endpoint), "https://x.test/v1/audio/speech");
+            assert_eq!(
+                api_url(Kind::Speak, endpoint),
+                "https://x.test/v1/audio/speech"
+            );
         }
     }
 }

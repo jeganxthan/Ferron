@@ -92,35 +92,34 @@ pub async fn media_service(tx: Sender<MediaUpdate>, mut requests: UnboundedRecei
                         {
                             return;
                         }
-                        if !preserve_artwork {
-                            if let Some(info) =
+                        if !preserve_artwork
+                            && let Some(info) =
                                 info.as_ref().filter(|info| !info.artwork_url.is_empty())
-                            {
-                                let client = artwork_client.clone();
-                                let tx = tx.clone();
-                                let artwork_url = info.artwork_url.clone();
-                                tokio::spawn(async move {
-                                    match load_artwork(&client, &artwork_url).await {
-                                        Ok(Some(artwork)) => {
-                                            if tx
-                                                .send(MediaUpdate::Artwork {
-                                                    artwork_url,
-                                                    artwork,
-                                                })
-                                                .is_err()
-                                            {
-                                                eprintln!(
-                                                    "Ferron media: shell stopped receiving artwork"
-                                                );
-                                            }
-                                        }
-                                        Ok(None) => {}
-                                        Err(error) => {
-                                            eprintln!("Ferron media: {error}");
+                        {
+                            let client = artwork_client.clone();
+                            let tx = tx.clone();
+                            let artwork_url = info.artwork_url.clone();
+                            tokio::spawn(async move {
+                                match load_artwork(&client, &artwork_url).await {
+                                    Ok(Some(artwork)) => {
+                                        if tx
+                                            .send(MediaUpdate::Artwork {
+                                                artwork_url,
+                                                artwork,
+                                            })
+                                            .is_err()
+                                        {
+                                            eprintln!(
+                                                "Ferron media: shell stopped receiving artwork"
+                                            );
                                         }
                                     }
-                                });
-                            }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        eprintln!("Ferron media: {error}");
+                                    }
+                                }
+                            });
                         }
                         last_info = info;
                     }

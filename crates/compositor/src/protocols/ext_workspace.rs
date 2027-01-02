@@ -29,9 +29,9 @@ use smithay::reexports::wayland_server::{
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use wayland_backend::server::ClientId;
 
+use crate::ferron::State;
 use crate::layout::monitor::Monitor;
 use crate::layout::workspace::{Workspace, WorkspaceId};
-use crate::ferron::State;
 use crate::protocols::EmptyData;
 use crate::window::Mapped;
 

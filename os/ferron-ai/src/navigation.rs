@@ -25,7 +25,10 @@ pub(super) fn page_query(request: &str) -> Option<String> {
                 .iter()
                 .find_map(|p| request.strip_prefix(p))
         })?;
-    let name = name.trim_start_matches("the ").trim_end_matches(" page").trim_end_matches(" tab");
+    let name = name
+        .trim_start_matches("the ")
+        .trim_end_matches(" page")
+        .trim_end_matches(" tab");
     (!matches!(name, "" | "ferron" | "system" | "the" | "my")).then(|| name.to_owned())
 }
 
@@ -51,7 +54,10 @@ pub(super) fn find_page(d: &mut impl Desktop, query: &str) -> Result<Option<Sett
         [page] => Ok(Some((*page).clone())),
         many => {
             let names: Vec<_> = many.iter().map(|p| p.name.as_str()).collect();
-            Err(format!("“{query}” is in {}. Say which one to open.", names.join(" and ")))
+            Err(format!(
+                "“{query}” is in {}. Say which one to open.",
+                names.join(" and ")
+            ))
         }
     }
 }

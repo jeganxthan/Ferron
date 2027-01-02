@@ -103,9 +103,15 @@ fn decode(raw: &str) -> Result<Proposal> {
             return Err(invalid());
         }
         obj[k] = match k {
-            "id" | "left" | "right" | "steps" | "monitor" | "workspace" => json!(v.parse::<u64>().map_err(|_| invalid())?),
+            "id" | "left" | "right" | "steps" | "monitor" | "workspace" => {
+                json!(v.parse::<u64>().map_err(|_| invalid())?)
+            }
             "enabled" => json!(v.parse::<bool>().map_err(|_| invalid())?),
-            "direction" => json!(v.strip_prefix("<escape>").and_then(|s| s.strip_suffix("<escape>")).ok_or_else(invalid)?),
+            "direction" => json!(
+                v.strip_prefix("<escape>")
+                    .and_then(|s| s.strip_suffix("<escape>"))
+                    .ok_or_else(invalid)?
+            ),
             "app" => json!(
                 v.strip_prefix("<escape>")
                     .and_then(|s| s.strip_suffix("<escape>"))
@@ -237,7 +243,7 @@ pub fn ask(d: &mut impl Desktop, text: &str) -> Result<Value> {
     Ok(json!({"status":"preview","model":"Aether","request":request}))
 }
 
-fn propose(d: &mut impl Desktop, text: &str) -> Result<(Proposal,String)> {
+fn propose(d: &mut impl Desktop, text: &str) -> Result<(Proposal, String)> {
     let launch = guard(text)?;
     let lower = text.trim().to_lowercase();
     let phrase = ["can you ", "could you ", "would you "]
@@ -294,7 +300,11 @@ fn propose(d: &mut impl Desktop, text: &str) -> Result<(Proposal,String)> {
     let mut action = match proposal {
         Proposal::Standard(action) => action,
         Proposal::Placement(p) => {
-            let current = if focus_bound { Some(focused.ok_or("No focused window")?) } else { None };
+            let current = if focus_bound {
+                Some(focused.ok_or("No focused window")?)
+            } else {
+                None
+            };
             let description = p.describe(d, launch, current)?;
             return Ok((Proposal::Placement(p), description));
         }
@@ -322,8 +332,10 @@ fn propose(d: &mut impl Desktop, text: &str) -> Result<(Proposal,String)> {
 }
 
 pub fn description(d: &mut impl Desktop, text: &str) -> Result<String> {
-    match propose(d,text)? {
-        (Proposal::Standard(action), _) => Ok(crate::chat::describe(&action,&d.windows()?,&d.apps()?)),
+    match propose(d, text)? {
+        (Proposal::Standard(action), _) => {
+            Ok(crate::chat::describe(&action, &d.windows()?, &d.apps()?))
+        }
         (Proposal::Placement(_), description) => Ok(description),
     }
 }
@@ -407,7 +419,10 @@ mod tests {
                 id: 51
             })
         );
-        assert!(matches!(decode("<start_function_call>call:move_workspace{id:673,workspace:2}"), Ok(Proposal::Placement(_))));
+        assert!(matches!(
+            decode("<start_function_call>call:move_workspace{id:673,workspace:2}"),
+            Ok(Proposal::Placement(_))
+        ));
         for s in [
             "<start_function_call>call:focus_monitor{monitor:0}",
             "<start_function_call>call:focus_direction{direction:<escape>up<escape>,steps:1}",

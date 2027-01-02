@@ -6,8 +6,8 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::client::ClientId;
 use super::*;
-use crate::layout::LayoutElement;
 use crate::ferron::Ferron;
+use crate::layout::LayoutElement;
 
 fn format_window_sizes(ferron: &Ferron) -> String {
     let mut buf = String::new();

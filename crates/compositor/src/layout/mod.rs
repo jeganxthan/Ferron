@@ -1010,7 +1010,9 @@ impl<W: LayoutElement> Layout<W> {
                 AddWindowTarget::Output(output) => monitors
                     .iter()
                     .find(|mon| mon.output == **output)
-                    .map_or(true, |mon| mon.active_workspace_ref().default_open_floating()),
+                    .map_or(true, |mon| {
+                        mon.active_workspace_ref().default_open_floating()
+                    }),
                 AddWindowTarget::Workspace(ws_id) => monitors
                     .iter()
                     .flat_map(|mon| &mon.workspaces)
@@ -2892,7 +2894,9 @@ impl<W: LayoutElement> Layout<W> {
 
             // Outside the overview, switch workspaces discretely when dragging to the top or
             // bottom edge (including over layer-shell bars and docks).
-            if let Some(working_area) = working_area.filter(|_| is_dnd && !is_overview_open && !scrolled) {
+            if let Some(working_area) =
+                working_area.filter(|_| is_dnd && !is_overview_open && !scrolled)
+            {
                 let trigger_height = edge_switch_config
                     .trigger_height
                     .clamp(0., working_area.size.h / 2.);

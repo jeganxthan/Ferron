@@ -18,8 +18,8 @@ use smithay::input::{tablet, SeatHandler};
 use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 
-use crate::input::AnyStartData;
 use crate::ferron::State;
+use crate::input::AnyStartData;
 
 pub struct MoveGrab {
     start_data: AnyStartData<State>,
@@ -221,7 +221,8 @@ impl MoveGrab {
         match self.gesture {
             GestureState::Recognizing => return true,
             GestureState::Move => {
-                let Some((output, pos_within_output)) = data.ferron.output_under(self.last_location)
+                let Some((output, pos_within_output)) =
+                    data.ferron.output_under(self.last_location)
                 else {
                     return true;
                 };
@@ -288,7 +289,9 @@ impl MoveGrab {
             }
         }
 
-        data.ferron.layout.toggle_window_floating(Some(&self.window));
+        data.ferron
+            .layout
+            .toggle_window_floating(Some(&self.window));
         data.ferron.queue_redraw_all();
 
         true

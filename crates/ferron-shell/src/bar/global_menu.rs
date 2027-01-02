@@ -153,12 +153,11 @@ impl AppMenuRegistrar {
     async fn unregister_window(&self, window_id: u32) -> zbus::fdo::Result<()> {
         {
             let mut guard = self.map.lock().unwrap();
-            if let Some((svc, _, pid)) = guard.by_win.remove(&window_id) {
-                if let Some(pid) = pid {
-                    if guard.by_pid.get(&pid).is_some_and(|(s, _)| s == &svc) {
-                        guard.by_pid.remove(&pid);
-                    }
-                }
+            if let Some((svc, _, pid)) = guard.by_win.remove(&window_id)
+                && let Some(pid) = pid
+                && guard.by_pid.get(&pid).is_some_and(|(s, _)| s == &svc)
+            {
+                guard.by_pid.remove(&pid);
             }
         }
         let _ = self.notify.send(());
@@ -444,24 +443,23 @@ async fn build_snapshot(
             .map(|(s, p)| (s.clone(), p.to_string()))
     });
 
-    if let Some((service, path)) = addr {
-        if let Some(dbus_menus) = fetch_dbus_menus(conn, &service, &path).await {
-            if !dbus_menus.is_empty() {
-                let mut menus = Vec::with_capacity(dbus_menus.len() + 1);
-                // First bold/app menu stays macOS-consistent.
-                menus.push(TopMenu {
-                    label: app_name.clone(),
-                    items: app_menu_items(w.id),
-                });
-                menus.extend(dbus_menus);
-                return GlobalMenuSnapshot {
-                    app_name,
-                    focused_window_id: Some(w.id),
-                    is_floating: w.is_floating,
-                    menus,
-                };
-            }
-        }
+    if let Some((service, path)) = addr
+        && let Some(dbus_menus) = fetch_dbus_menus(conn, &service, &path).await
+        && !dbus_menus.is_empty()
+    {
+        let mut menus = Vec::with_capacity(dbus_menus.len() + 1);
+        // First bold/app menu stays macOS-consistent.
+        menus.push(TopMenu {
+            label: app_name.clone(),
+            items: app_menu_items(w.id),
+        });
+        menus.extend(dbus_menus);
+        return GlobalMenuSnapshot {
+            app_name,
+            focused_window_id: Some(w.id),
+            is_floating: w.is_floating,
+            menus,
+        };
     }
 
     GlobalMenuSnapshot {
@@ -549,10 +547,10 @@ fn parse_dbus_item(raw: &OwnedVariant, service: &str, path: &str) -> Option<Menu
     let mut children = Vec::new();
     if let Some(Variant::Array(arr)) = fields.get(2) {
         for c in arr.iter() {
-            if let Ok(owned) = OwnedVariant::try_from(c.try_clone().ok()?) {
-                if let Some(item) = parse_dbus_item(&owned, service, path) {
-                    children.push(item);
-                }
+            if let Ok(owned) = OwnedVariant::try_from(c.try_clone().ok()?)
+                && let Some(item) = parse_dbus_item(&owned, service, path)
+            {
+                children.push(item);
             }
         }
     }

@@ -125,9 +125,7 @@ where
                 object_path,
             } => {
                 with_states(&self.surface, |states| {
-                    let entry = states
-                        .data_map
-                        .get_or_insert(SurfaceAppMenuState::default);
+                    let entry = states.data_map.get_or_insert(SurfaceAppMenuState::default);
                     *entry.0.lock().unwrap() = Some((service_name, object_path));
                 });
                 state.appmenu_changed(&self.surface);

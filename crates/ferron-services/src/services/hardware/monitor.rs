@@ -151,13 +151,12 @@ pub fn run(tx: Sender<HardwareEvent>) -> Result<(), Box<dyn std::error::Error>> 
                 }
 
                 EventType::Remove => {
-                    if let Some(device) = devices.remove(&path) {
-                        if tx
+                    if let Some(device) = devices.remove(&path)
+                        && tx
                             .blocking_send(HardwareEvent::Disconnected(device))
                             .is_err()
-                        {
-                            return Ok(());
-                        }
+                    {
+                        return Ok(());
                     }
                 }
 

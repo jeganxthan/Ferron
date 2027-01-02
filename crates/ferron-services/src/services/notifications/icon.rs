@@ -327,14 +327,14 @@ fn load_icon_from_path(path: &Path) -> Option<Icon> {
 fn fallback_bell_icon() -> Icon {
     // A white bell on a rounded blue tile for senders without artwork.
     let mut rgba = vec![0; 64 * 64 * 4];
-    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (i % 64) as f32 - 31.5;
         let y = (i / 64) as f32 - 31.5;
         if (x.abs() - 16.).max(0.).hypot((y.abs() - 16.).max(0.)) > 16. {
             continue;
         }
         let bell = x.hypot(y + 4.) <= 13.
-            || (y >= -4. && y <= 11. && x.abs() <= 13. + (y - 3.).max(0.) * 0.6)
+            || ((-4. ..=11.).contains(&y) && x.abs() <= 13. + (y - 3.).max(0.) * 0.6)
             || x.hypot(y - 14.) <= 4.
             || x.hypot(y + 17.) <= 3.;
         p.copy_from_slice(&if bell {
@@ -403,7 +403,7 @@ pub(super) fn device_icon(name: &str, sender: &str, title: &str) -> Option<Icon>
         return None;
     };
     let mut icon = svg_icon(bytes)?;
-    for pixel in icon.rgba.chunks_exact_mut(4) {
+    for pixel in icon.rgba.as_chunks_mut::<4>().0 {
         let alpha = pixel[3];
         pixel.copy_from_slice(&[alpha; 4]);
     }

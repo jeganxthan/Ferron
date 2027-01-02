@@ -4131,7 +4131,9 @@ fn minimize_restore_and_close() {
         assert!(layout.minimized[0].1.tile.minimizing().is_some());
         assert!(layout.are_animations_ongoing(None));
         let now = layout.clock.now_unadjusted();
-        layout.clock.set_unadjusted(now + Duration::from_millis(300));
+        layout
+            .clock
+            .set_unadjusted(now + Duration::from_millis(300));
         layout.advance_animations();
         assert!(layout.minimized[0].1.tile.minimizing().is_none());
         assert_eq!(*layout.focus().unwrap().id(), 1);
@@ -4139,7 +4141,9 @@ fn minimize_restore_and_close() {
         assert!(!layout.is_minimized(&2));
         assert_eq!(*layout.focus().unwrap().id(), 2);
         assert!(layout.are_animations_ongoing(None));
-        layout.clock.set_unadjusted(now + Duration::from_millis(600));
+        layout
+            .clock
+            .set_unadjusted(now + Duration::from_millis(600));
         layout.advance_animations();
         layout.verify_invariants();
     }
@@ -4162,7 +4166,10 @@ fn dnd_edge_switches_workspaces_outside_overview() {
     ]);
     let output = layout.outputs().next().unwrap().clone();
     let active_ws = |layout: &Layout<TestWindow>| {
-        layout.monitor_for_output(&output).unwrap().active_workspace_idx
+        layout
+            .monitor_for_output(&output)
+            .unwrap()
+            .active_workspace_idx
     };
     assert_eq!(active_ws(&layout), 1);
 
@@ -4173,13 +4180,17 @@ fn dnd_edge_switches_workspaces_outside_overview() {
     assert_eq!(active_ws(&layout), 1);
 
     // Small movement inside the edge zone must not reset the dwell timer.
-    layout.clock.set_unadjusted(now + Duration::from_millis(150));
+    layout
+        .clock
+        .set_unadjusted(now + Duration::from_millis(150));
     layout.dnd_update(output.clone(), Point::from((405., 10.)));
     layout.advance_animations();
     assert_eq!(active_ws(&layout), 1);
 
     // Once the initial dwell delay elapses, switch up from workspace 2 to workspace 1.
-    layout.clock.set_unadjusted(now + Duration::from_millis(260));
+    layout
+        .clock
+        .set_unadjusted(now + Duration::from_millis(260));
     layout.advance_animations();
     assert_eq!(active_ws(&layout), 0);
 
@@ -4194,7 +4205,9 @@ fn dnd_edge_switches_workspaces_outside_overview() {
     layout.advance_animations();
     assert_eq!(active_ws(&layout), 0);
 
-    layout.clock.set_unadjusted(now + Duration::from_millis(260));
+    layout
+        .clock
+        .set_unadjusted(now + Duration::from_millis(260));
     layout.advance_animations();
     assert_eq!(active_ws(&layout), 1);
 

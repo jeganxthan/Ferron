@@ -1,22 +1,22 @@
-mod harness;
-mod persona;
-mod search_config;
-mod plugin_catalog;
-mod plugin_host;
-mod plugins;
 mod browser;
 mod chat;
 mod config;
 mod conversation;
 mod desktop_commands;
+mod duck;
+mod harness;
 mod live;
 mod llama;
+mod persona;
+mod plugin_catalog;
+mod plugin_host;
+mod plugins;
 mod preview;
 mod providers;
 mod riva;
 mod search;
+mod search_config;
 mod voice;
-mod duck;
 mod voice_config;
 use ferron_ai::{Action, Desktop, Ferron, Mode, Result};
 use serde_json::{Value, json};
@@ -75,8 +75,12 @@ fn run(args: &[&str]) -> Result<Value> {
     let mut d = Ferron::default();
     let (mode, args) = match args {
         ["tools"] => return Ok(harness::tools(&mut d)),
-        ["search", words @ ..] if !words.is_empty() => return Ok(json!({"results": search::search(&words.join(" "))?})),
-        ["plan", words @ ..] if !words.is_empty() => return chat::plan::preview(&mut d, &words.join(" ")),
+        ["search", words @ ..] if !words.is_empty() => {
+            return Ok(json!({"results": search::search(&words.join(" "))?}));
+        }
+        ["plan", words @ ..] if !words.is_empty() => {
+            return chat::plan::preview(&mut d, &words.join(" "));
+        }
         ["context"] => return harness::context(&mut d),
         ["windows"] => return Ok(json!(d.windows()?)),
         ["apps"] => return Ok(json!(d.apps()?)),
@@ -114,7 +118,9 @@ fn run(args: &[&str]) -> Result<Value> {
         Mode::Execute { .. } => "dispatched",
     };
     let mut result = json!({"status":status,"request":outcome.action});
-    if let Some(verified) = outcome.verified { result["verified"] = json!(verified); }
+    if let Some(verified) = outcome.verified {
+        result["verified"] = json!(verified);
+    }
     if native {
         result["source"] = json!("native");
     }
@@ -123,7 +129,11 @@ fn run(args: &[&str]) -> Result<Value> {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["chat"] || args == ["serve"] {
-        let result = if args == ["chat"] { chat::run() } else { chat::serve() };
+        let result = if args == ["chat"] {
+            chat::run()
+        } else {
+            chat::serve()
+        };
         if let Err(e) = result {
             eprintln!("{e}");
             std::process::exit(1);

@@ -212,8 +212,12 @@ impl State {
                         //   coordinates
                         // - bbox.loc moves us relative to the screencast buffer
                         let buf_pos = win_pos + bbox.loc.to_f64().to_logical(scale);
-                        let output_pos =
-                            self.ferron.global_space.output_geometry(output).unwrap().loc;
+                        let output_pos = self
+                            .ferron
+                            .global_space
+                            .output_geometry(output)
+                            .unwrap()
+                            .loc;
                         pointer_location = pointer_pos - output_pos.to_f64() - buf_pos;
 
                         let pos = buf_pos.to_physical_precise_round(scale).upscale(-1);
@@ -275,7 +279,8 @@ impl State {
             CastTarget::Window { id } => {
                 let mut windows = self.ferron.layout.windows();
                 if let Some((_, mapped)) = windows.find(|(_, mapped)| mapped.id().get() == *id) {
-                    if let Some(output) = self.ferron.casting.mapped_cast_output.get(&mapped.window) {
+                    if let Some(output) = self.ferron.casting.mapped_cast_output.get(&mapped.window)
+                    {
                         refresh = Some(output.current_mode().unwrap().refresh as u32);
                     }
                 }

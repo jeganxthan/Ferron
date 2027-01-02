@@ -226,6 +226,22 @@ fn show_cards(
     Ok(())
 }
 
+type Center = (Shared, Arc<Mutex<Option<calloop::ping::Ping>>>);
+static CENTER: std::sync::OnceLock<Center> = std::sync::OnceLock::new();
+
+pub fn center_store() -> Option<&'static Shared> {
+    CENTER.get().map(|(store, _)| store)
+}
+
+pub fn set_center_open(open: bool) {
+    if let Some((store, signal)) = CENTER.get() {
+        store.lock().unwrap().center_open = open;
+        if let Some(ping) = signal.lock().unwrap().as_ref() {
+            ping.ping();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,21 +355,5 @@ mod tests {
         }
         assert!(DISMISS_USAGE.contains("ferron-shell --notifications dismiss all"));
         assert!(DISMISS_USAGE.contains("NotificationClosed"));
-    }
-}
-
-type Center = (Shared, Arc<Mutex<Option<calloop::ping::Ping>>>);
-static CENTER: std::sync::OnceLock<Center> = std::sync::OnceLock::new();
-
-pub fn center_store() -> Option<&'static Shared> {
-    CENTER.get().map(|(store, _)| store)
-}
-
-pub fn set_center_open(open: bool) {
-    if let Some((store, signal)) = CENTER.get() {
-        store.lock().unwrap().center_open = open;
-        if let Some(ping) = signal.lock().unwrap().as_ref() {
-            ping.ping();
-        }
     }
 }

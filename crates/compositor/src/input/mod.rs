@@ -50,11 +50,11 @@ use self::pick_color_grab::PickColorGrab;
 use self::pick_window_grab::PickWindowGrab;
 use self::resize_grab::ResizeGrab;
 use self::spatial_movement_grab::SpatialMovementGrab;
-use crate::ferron::{Ferron, CastTarget, PointerVisibility, State};
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_a11y::KbMonBlock;
 #[cfg(feature = "dbus")]
 use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
+use crate::ferron::{CastTarget, Ferron, PointerVisibility, State};
 use crate::layout::scrolling::ScrollDirection;
 use crate::layout::titlebar;
 use crate::layout::{ActivateWindow, LayoutElement as _};
@@ -203,12 +203,7 @@ impl State {
         let right = window_rect.loc.x + window_rect.size.w / 2.
             >= working_area.loc.x + working_area.size.w / 2.;
         let (width, height, x, y) = if is_quarter {
-            (
-                100.,
-                50.,
-                0.,
-                if bottom { 50. } else { 0. },
-            )
+            (100., 50., 0., if bottom { 50. } else { 0. })
         } else {
             (
                 50.,
@@ -372,7 +367,8 @@ impl State {
             let desc = TabletDescriptor::from(&device);
             tablet_seat.add_wp_tablet(&self.ferron.display_handle, &desc);
         }
-        if device.has_capability(DeviceCapability::Touch) && self.ferron.seat.get_touch().is_none() {
+        if device.has_capability(DeviceCapability::Touch) && self.ferron.seat.get_touch().is_none()
+        {
             self.ferron.seat.add_touch();
         }
     }
@@ -425,7 +421,13 @@ impl State {
 
         // If the tablet is configured to map to the focused window, use that window's geometry on
         // the mapped output (or on the focused output if no specific output is mapped).
-        let map_to_focused_window = self.ferron.config.borrow().input.tablet.map_to_focused_window;
+        let map_to_focused_window = self
+            .ferron
+            .config
+            .borrow()
+            .input
+            .tablet
+            .map_to_focused_window;
         // But only if the keyboard focus is on the layout, so that it doesn't trigger on the lock
         // screen and such.
         let window_target = if map_to_focused_window && self.ferron.keyboard_focus.is_layout() {
@@ -583,7 +585,8 @@ impl State {
             if block == KbMonBlock::ModifierFirstPress {
                 // A pending release action recorded for the key must still run.
                 if !pressed {
-                    if let Some(bind) = self.ferron.pending_release_binds.remove(&event.key_code()) {
+                    if let Some(bind) = self.ferron.pending_release_binds.remove(&event.key_code())
+                    {
                         self.ferron.suppressed_keys.remove(&event.key_code());
                         self.handle_bind(bind, false, time);
                     }
@@ -930,7 +933,12 @@ impl State {
                             .ferron
                             .event_loop
                             .insert_source(timer, move |_, _, state| {
-                                if state.ferron.bind_cooldown_timers.remove(&bind.key).is_none() {
+                                if state
+                                    .ferron
+                                    .bind_cooldown_timers
+                                    .remove(&bind.key)
+                                    .is_none()
+                                {
                                     error!("bind cooldown timer entry disappeared");
                                 }
                                 TimeoutAction::Drop
@@ -1458,7 +1466,9 @@ impl State {
             Action::ConsumeOrExpelWindowLeftById(id) => {
                 let id = MappedId::specific(id);
                 if let Some(window) = self.ferron.find_window_by_id(id) {
-                    self.ferron.layout.consume_or_expel_window_left(Some(&window));
+                    self.ferron
+                        .layout
+                        .consume_or_expel_window_left(Some(&window));
                     self.maybe_warp_cursor_to_focus();
                     // FIXME: granular
                     self.ferron.queue_redraw_all();
@@ -1964,7 +1974,9 @@ impl State {
                     } else {
                         let config = &self.ferron.config;
                         if config.borrow().input.workspace_auto_back_and_forth {
-                            self.ferron.layout.switch_workspace_auto_back_and_forth(index);
+                            self.ferron
+                                .layout
+                                .switch_workspace_auto_back_and_forth(index);
                         } else {
                             self.ferron.layout.switch_workspace(index);
                         }
@@ -2099,7 +2111,9 @@ impl State {
             Action::SwitchPresetWindowHeightBackById(id) => {
                 let id = MappedId::specific(id);
                 if let Some(window) = self.ferron.find_window_by_id(id) {
-                    self.ferron.layout.toggle_window_height(Some(&window), false);
+                    self.ferron
+                        .layout
+                        .toggle_window_height(Some(&window), false);
                 }
             }
             Action::CenterColumn => {
@@ -2309,9 +2323,12 @@ impl State {
                         self.move_cursor_to_output(&output);
                         self.ferron.screenshot_ui.move_to_output(output);
                     } else {
-                        self.ferron
-                            .layout
-                            .move_to_output(None, &output, None, ActivateWindow::Smart);
+                        self.ferron.layout.move_to_output(
+                            None,
+                            &output,
+                            None,
+                            ActivateWindow::Smart,
+                        );
                         self.ferron.layout.focus_output(&output);
                         if !self.maybe_warp_cursor_to_focus_centered() {
                             self.move_cursor_to_output(&output);
@@ -2338,7 +2355,8 @@ impl State {
 
                         // If the active output changed (window was moved and focused).
                         #[allow(clippy::collapsible_if)]
-                        if !target_was_active && self.ferron.layout.active_output() == Some(&output) {
+                        if !target_was_active && self.ferron.layout.active_output() == Some(&output)
+                        {
                             if !self.maybe_warp_cursor_to_focus_centered() {
                                 self.move_cursor_to_output(&output);
                             }
@@ -2353,7 +2371,9 @@ impl State {
                         self.ferron.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.ferron.output_left() {
-                    self.ferron.layout.move_column_to_output(&output, None, true);
+                    self.ferron
+                        .layout
+                        .move_column_to_output(&output, None, true);
                     self.ferron.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -2367,7 +2387,9 @@ impl State {
                         self.ferron.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.ferron.output_right() {
-                    self.ferron.layout.move_column_to_output(&output, None, true);
+                    self.ferron
+                        .layout
+                        .move_column_to_output(&output, None, true);
                     self.ferron.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -2381,7 +2403,9 @@ impl State {
                         self.ferron.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.ferron.output_down() {
-                    self.ferron.layout.move_column_to_output(&output, None, true);
+                    self.ferron
+                        .layout
+                        .move_column_to_output(&output, None, true);
                     self.ferron.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -2395,7 +2419,9 @@ impl State {
                         self.ferron.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.ferron.output_up() {
-                    self.ferron.layout.move_column_to_output(&output, None, true);
+                    self.ferron
+                        .layout
+                        .move_column_to_output(&output, None, true);
                     self.ferron.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -2409,7 +2435,9 @@ impl State {
                         self.ferron.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.ferron.output_previous() {
-                    self.ferron.layout.move_column_to_output(&output, None, true);
+                    self.ferron
+                        .layout
+                        .move_column_to_output(&output, None, true);
                     self.ferron.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -2423,7 +2451,9 @@ impl State {
                         self.ferron.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.ferron.output_next() {
-                    self.ferron.layout.move_column_to_output(&output, None, true);
+                    self.ferron
+                        .layout
+                        .move_column_to_output(&output, None, true);
                     self.ferron.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -2436,7 +2466,9 @@ impl State {
                         self.move_cursor_to_output(&output);
                         self.ferron.screenshot_ui.move_to_output(output);
                     } else {
-                        self.ferron.layout.move_column_to_output(&output, None, true);
+                        self.ferron
+                            .layout
+                            .move_column_to_output(&output, None, true);
                         self.ferron.layout.focus_output(&output);
                         if !self.maybe_warp_cursor_to_focus_centered() {
                             self.move_cursor_to_output(&output);
@@ -2570,7 +2602,8 @@ impl State {
                 if let Some((output, old_idx)) =
                     self.ferron.find_output_and_workspace_index(reference)
                 {
-                    if let Some(new_output) = self.ferron.output_by_name_match(&output_name).cloned()
+                    if let Some(new_output) =
+                        self.ferron.output_by_name_match(&output_name).cloned()
                     {
                         if self.ferron.layout.move_workspace_to_output_by_id(
                             old_idx,
@@ -3965,7 +3998,12 @@ impl State {
                 }
             }
 
-            if is_mru_open || self.ferron.mods_with_finger_scroll_binds.contains(&modifiers) {
+            if is_mru_open
+                || self
+                    .ferron
+                    .mods_with_finger_scroll_binds
+                    .contains(&modifiers)
+            {
                 let ticks = self
                     .ferron
                     .horizontal_finger_scroll_tracker
@@ -4217,7 +4255,8 @@ impl State {
                     } else if let Some(mru_output) = self.ferron.window_mru_ui.output() {
                         if let Some((output, pos_within_output)) = self.ferron.output_under(pos) {
                             if mru_output == output {
-                                let id = self.ferron.window_mru_ui.pointer_motion(pos_within_output);
+                                let id =
+                                    self.ferron.window_mru_ui.pointer_motion(pos_within_output);
                                 if id.is_some() {
                                     self.confirm_mru();
                                 } else {
@@ -4229,7 +4268,8 @@ impl State {
                         }
                     } else if !tool.is_grabbed() {
                         if under.overview && !mod_down && under.output.is_some() {
-                            let (output, pos_within_output) = self.ferron.output_under(pos).unwrap();
+                            let (output, pos_within_output) =
+                                self.ferron.output_under(pos).unwrap();
                             let output = output.clone();
 
                             let mut matched_narrow = true;
@@ -4433,7 +4473,11 @@ impl State {
                     let mods = self.ferron.seat.get_keyboard().unwrap().modifier_state();
                     let modifiers = modifiers_from_state(mods);
 
-                    if self.ferron.mods_with_tablet_stylus_binds.contains(&modifiers) {
+                    if self
+                        .ferron
+                        .mods_with_tablet_stylus_binds
+                        .contains(&modifiers)
+                    {
                         if let Some(bind) = self.find_pointer_bind(mod_key, trigger, mods) {
                             self.ferron.suppressed_buttons.insert(button);
                             if should_record_release_bind(
@@ -4562,10 +4606,13 @@ impl State {
                         };
 
                         if let Some((output, ws)) = output_ws {
-                            let ws_idx = self.ferron.layout.find_workspace_by_id(ws.id()).unwrap().0;
-                            self.ferron
-                                .layout
-                                .view_offset_gesture_begin(&output, Some(ws_idx), true);
+                            let ws_idx =
+                                self.ferron.layout.find_workspace_by_id(ws.id()).unwrap().0;
+                            self.ferron.layout.view_offset_gesture_begin(
+                                &output,
+                                Some(ws_idx),
+                                true,
+                            );
                         }
                     } else {
                         self.ferron

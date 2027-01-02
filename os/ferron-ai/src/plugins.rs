@@ -29,10 +29,7 @@ impl Plugins {
             (None, Some(last)) if follows(text) => format!("{text} {last}"),
             _ => text.to_owned(),
         };
-        for plugin in harness::plugins()
-            .into_iter()
-            .filter(|p| p.responds(&text))
-        {
+        for plugin in harness::plugins().into_iter().filter(|p| p.responds(&text)) {
             let reply = match plugin_host::request(&plugin, "query", &(), &text) {
                 Ok(r) if r.skip => continue,
                 Ok(r) => r,
@@ -46,10 +43,12 @@ impl Plugins {
             if !reply.summarize {
                 return Some(list(reply));
             }
-            return Some(match crate::conversation::summarize(&text, &material(&reply)) {
-                Ok(summary) => format!("{}\n\n{summary}", plain(&reply.message)),
-                Err(error) => format!("{}\n\nI couldn’t summarize them. {error}", list(reply)),
-            });
+            return Some(
+                match crate::conversation::summarize(&text, &material(&reply)) {
+                    Ok(summary) => format!("{}\n\n{summary}", plain(&reply.message)),
+                    Err(error) => format!("{}\n\nI couldn’t summarize them. {error}", list(reply)),
+                },
+            );
         }
         None
     }
@@ -68,8 +67,14 @@ fn pick(text: &str, asks: &[String]) -> Option<Pick> {
     }
     let text = text.to_lowercase();
     let (mut index, mut number, mut more, mut explain) = (None, None, false, false);
-    for word in text.split_whitespace().map(|w| w.trim_matches([',', '.', '?', '!'])) {
-        if let Some(i) = ["first", "second", "third", "fourth", "fifth"].iter().position(|w| *w == word) {
+    for word in text
+        .split_whitespace()
+        .map(|w| w.trim_matches([',', '.', '?', '!']))
+    {
+        if let Some(i) = ["first", "second", "third", "fourth", "fifth"]
+            .iter()
+            .position(|w| *w == word)
+        {
             index = Some(i);
         } else if word == "last" {
             index = Some(asks.len() - 1);
@@ -81,8 +86,29 @@ fn pick(text: &str, asks: &[String]) -> Option<Pick> {
             more = true;
         } else if !matches!(
             word,
-            "play" | "the" | "one" | "about" | "me" | "tell" | "show" | "give" | "it" | "that" | "this" | "number" | "please"
-                | "can" | "could" | "you" | "in" | "of" | "on" | "for" | "deep" | "a" | "and"
+            "play"
+                | "the"
+                | "one"
+                | "about"
+                | "me"
+                | "tell"
+                | "show"
+                | "give"
+                | "it"
+                | "that"
+                | "this"
+                | "number"
+                | "please"
+                | "can"
+                | "could"
+                | "you"
+                | "in"
+                | "of"
+                | "on"
+                | "for"
+                | "deep"
+                | "a"
+                | "and"
         ) {
             return None;
         }
@@ -105,13 +131,19 @@ fn pick(text: &str, asks: &[String]) -> Option<Pick> {
         index = Some(0);
     }
     let ask = asks.get(index?).filter(|a| !a.is_empty())?;
-    Some(Pick::One(format!("{} {ask}", if explain { "explain" } else { "details of" })))
+    Some(Pick::One(format!(
+        "{} {ask}",
+        if explain { "explain" } else { "details of" }
+    )))
 }
 
 /// Short requests that only make sense after an answer.
 fn follows(text: &str) -> bool {
     let text = text.to_lowercase();
-    let mut words = text.split_whitespace().map(|w| w.trim_matches([',', '.', '?', '!'])).peekable();
+    let mut words = text
+        .split_whitespace()
+        .map(|w| w.trim_matches([',', '.', '?', '!']))
+        .peekable();
     let mut asked = false;
     words.peek().is_some()
         && words.all(|w| {
@@ -119,8 +151,27 @@ fn follows(text: &str) -> bool {
             w.starts_with("summar")
                 || matches!(
                     w,
-                    "read" | "list" | "show" | "explain" | "them" | "it" | "those" | "these" | "all" | "me" | "please" | "can"
-                        | "you" | "a" | "give" | "of" | "and" | "now" | "short" | "the" | "to"
+                    "read"
+                        | "list"
+                        | "show"
+                        | "explain"
+                        | "them"
+                        | "it"
+                        | "those"
+                        | "these"
+                        | "all"
+                        | "me"
+                        | "please"
+                        | "can"
+                        | "you"
+                        | "a"
+                        | "give"
+                        | "of"
+                        | "and"
+                        | "now"
+                        | "short"
+                        | "the"
+                        | "to"
                 )
         })
         && asked
@@ -135,8 +186,16 @@ fn list(reply: Reply) -> String {
     // Numbers only where "explain 2" works.
     let numbered = reply.items.len() > 1 && reply.items.iter().any(|i| !i.ask.is_empty());
     for (i, item) in reply.items.into_iter().enumerate() {
-        let mark = if numbered { format!("{}.", i + 1) } else { "-".into() };
-        out.push_str(&format!("\n{mark} **{}** — {}", plain(&item.title), plain(&item.detail)));
+        let mark = if numbered {
+            format!("{}.", i + 1)
+        } else {
+            "-".into()
+        };
+        out.push_str(&format!(
+            "\n{mark} **{}** — {}",
+            plain(&item.title),
+            plain(&item.detail)
+        ));
     }
     out
 }
@@ -144,7 +203,13 @@ fn list(reply: Reply) -> String {
 fn material(reply: &Reply) -> String {
     let mut out = reply.message.clone();
     for (i, item) in reply.items.iter().enumerate() {
-        out.push_str(&format!("\n\n[{}] {} | {}\n{}", i + 1, item.title, item.detail, item.text));
+        out.push_str(&format!(
+            "\n\n[{}] {} | {}\n{}",
+            i + 1,
+            item.title,
+            item.detail,
+            item.text
+        ));
     }
     out
 }
@@ -155,18 +220,32 @@ mod tests {
 
     #[test]
     fn follow_ups_need_an_earlier_question() {
-        for text in ["summarize them", "Can you summarise it?", "give me a summary", "show them"] {
+        for text in [
+            "summarize them",
+            "Can you summarise it?",
+            "give me a summary",
+            "show them",
+        ] {
             assert!(follows(text), "{text}");
         }
         assert!(follows("explain it"));
-        for text in ["", "show windows", "summarize this page", "them", "can you", "read https://example.org"] {
+        for text in [
+            "",
+            "show windows",
+            "summarize this page",
+            "them",
+            "can you",
+            "read https://example.org",
+        ] {
             assert!(!follows(text), "{text}");
         }
     }
 
     #[test]
     fn items_can_be_picked() {
-        let asks: Vec<String> = ["issue a/b#40", "pull request a/b#12", ""].map(Into::into).to_vec();
+        let asks: Vec<String> = ["issue a/b#40", "pull request a/b#12", ""]
+            .map(Into::into)
+            .to_vec();
         let one = |text: &str, asks: &[String]| match pick(text, asks) {
             Some(Pick::One(ask)) => ask,
             Some(Pick::Unclear) => "?".into(),
@@ -174,7 +253,10 @@ mod tests {
         };
         for (text, expected) in [
             ("explain the second one", "explain pull request a/b#12"),
-            ("Tell me more about the first one.", "details of issue a/b#40"),
+            (
+                "Tell me more about the first one.",
+                "details of issue a/b#40",
+            ),
             ("2", "details of pull request a/b#12"),
             ("explain #12", "explain pull request a/b#12"),
             ("more details", "?"),
@@ -193,8 +275,15 @@ mod tests {
         ] {
             assert_eq!(one(text, &asks), expected, "{text}");
         }
-        let asks: Vec<String> = ["issue a/b#5", "issue c/d#5", "issue a/b#1"].map(Into::into).to_vec();
-        for (text, expected) in [("1", "details of issue a/b#5"), ("#1", "details of issue a/b#1"), ("#5", "?"), ("explain 5", "?")] {
+        let asks: Vec<String> = ["issue a/b#5", "issue c/d#5", "issue a/b#1"]
+            .map(Into::into)
+            .to_vec();
+        for (text, expected) in [
+            ("1", "details of issue a/b#5"),
+            ("#1", "details of issue a/b#1"),
+            ("#5", "?"),
+            ("explain 5", "?"),
+        ] {
             assert_eq!(one(text, &asks), expected, "{text}");
         }
         assert_eq!(one("more details", &asks[2..]), "details of issue a/b#1");
@@ -205,7 +294,8 @@ mod tests {
     fn replies_become_markdown() {
         let reply: Reply = serde_json::from_str(
             r#"{"message":"You have 1 email.","items":[{"title":"A*b","detail":"Hi"}]}"#,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(!reply.summarize);
         assert_eq!(material(&reply), "You have 1 email.\n\n[1] A*b | Hi\n");
         assert_eq!(list(reply), "You have 1 email.\n- **A∗b** — Hi");

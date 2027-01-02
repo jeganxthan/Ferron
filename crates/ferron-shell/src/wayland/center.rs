@@ -848,7 +848,7 @@ impl Center {
                         len as u32,
                         [fg.r() as u8, fg.g() as u8, fg.b() as u8, opacity],
                     );
-                    for (i, p) in pixels.chunks_exact(4).enumerate() {
+                    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
                         if p[3] != 0 {
                             cv.blend_premul(
                                 px(x0) + i as i32 % len,
@@ -889,7 +889,10 @@ mod tests {
     use ferron_services::services::notifications::{Notification, model::Store};
 
     fn card(id: &'static str, width: i32, height: i32) -> Card {
-        Card::new(id, Arc::new(Frame::solid(width, height, Color::rgb(250, 60, 60))))
+        Card::new(
+            id,
+            Arc::new(Frame::solid(width, height, Color::rgb(250, 60, 60))),
+        )
     }
     fn small(id: &'static str) -> Card {
         card(id, 212, 182)
@@ -977,9 +980,14 @@ mod tests {
             let align = Alignment::snap(offset, 168);
             center.layout.align.insert("a-widget".into(), align);
             center.draw(&mut cv, &mut fonts, ThemeKind::Black);
-            assert!(center.hits.iter().any(|(r, a)| matches!(a, Action::MoveWidget(_))
-                && r.x == expected
-                && r.y + r.h < 500));
+            assert!(
+                center
+                    .hits
+                    .iter()
+                    .any(|(r, a)| matches!(a, Action::MoveWidget(_))
+                        && r.x == expected
+                        && r.y + r.h < 500)
+            );
         }
         assert!(center.set_cards(vec![]));
         center.draw(&mut cv, &mut fonts, ThemeKind::Black);
@@ -1005,9 +1013,15 @@ mod tests {
 
     #[test]
     fn dragging_swaps_moves_and_aligns() {
-        let mut layout = WidgetLayout::default();
-        layout.order = vec!["hidden-widget".into()];
-        let mut cards = vec![small("a-widget"), small("b-widget"), card("c-widget", 436, 168)];
+        let mut layout = WidgetLayout {
+            order: vec!["hidden-widget".into()],
+            ..WidgetLayout::default()
+        };
+        let mut cards = vec![
+            small("a-widget"),
+            small("b-widget"),
+            card("c-widget", 436, 168),
+        ];
         let mut drop = |id, delta, cards: &mut Vec<Card>| {
             layout.sort(cards);
             layout.pack(cards, 436);
@@ -1024,9 +1038,18 @@ mod tests {
             layout.pack(cards, 436);
             cards.iter().map(|c| c.id).collect::<Vec<_>>()
         };
-        assert_eq!(drop("a-widget", (220, 0), &mut cards), ["b-widget", "a-widget", "c-widget"]);
-        assert_eq!(drop("c-widget", (0, -400), &mut cards), ["c-widget", "b-widget", "a-widget"]);
-        assert_eq!(drop("c-widget", (0, 400), &mut cards), ["b-widget", "a-widget", "c-widget"]);
+        assert_eq!(
+            drop("a-widget", (220, 0), &mut cards),
+            ["b-widget", "a-widget", "c-widget"]
+        );
+        assert_eq!(
+            drop("c-widget", (0, -400), &mut cards),
+            ["c-widget", "b-widget", "a-widget"]
+        );
+        assert_eq!(
+            drop("c-widget", (0, 400), &mut cards),
+            ["b-widget", "a-widget", "c-widget"]
+        );
         cards.retain(|c| c.id == "a-widget");
         drop("a-widget", (200, 0), &mut cards);
         assert_eq!(cards[0].rect.x, 224);
@@ -1043,7 +1066,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             layout.order,
-            ["weather-widget", "codex-widget", "calendar-widget", "claude-widget"]
+            [
+                "weather-widget",
+                "codex-widget",
+                "calendar-widget",
+                "claude-widget"
+            ]
         );
         assert_eq!(layout.align["calendar-widget"], Alignment::Right);
     }
@@ -1098,7 +1126,10 @@ mod tests {
         store.keep_history = true;
         push(&mut store, 1, "Editor", false);
         for theme in [ThemeKind::White, ThemeKind::Black] {
-            for backdrop in [ferron_ui::GlassBackdrop::Desktop, ferron_ui::GlassBackdrop::Window] {
+            for backdrop in [
+                ferron_ui::GlassBackdrop::Desktop,
+                ferron_ui::GlassBackdrop::Window,
+            ] {
                 let mut center = Center::default();
                 let mut pixels = vec![0; 408 * 300];
                 let mut cv = Canvas::new(&mut pixels, 408, 300);

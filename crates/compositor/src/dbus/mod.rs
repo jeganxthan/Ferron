@@ -60,7 +60,8 @@ impl DBusServers {
         if is_session_instance {
             let (to_niri, from_service_channel) = calloop::channel::channel();
             let service_channel = ServiceChannel::new(to_niri);
-            ferron.event_loop
+            ferron
+                .event_loop
                 .insert_source(from_service_channel, move |event, _, state| match event {
                     calloop::channel::Event::Msg(new_client) => {
                         state.ferron.insert_client(new_client);
@@ -74,7 +75,8 @@ impl DBusServers {
         if is_session_instance || config.debug.dbus_interfaces_in_non_session_instances {
             let (to_niri, from_display_config) = calloop::channel::channel();
             let display_config = DisplayConfig::new(to_niri, backend.ipc_outputs());
-            ferron.event_loop
+            ferron
+                .event_loop
                 .insert_source(from_display_config, move |event, _, state| match event {
                     calloop::channel::Event::Msg(new_conf) => {
                         for (name, conf) in new_conf {
@@ -98,7 +100,8 @@ impl DBusServers {
 
             let (to_niri, from_screenshot) = calloop::channel::channel();
             let (to_screenshot, from_niri) = async_channel::unbounded();
-            ferron.event_loop
+            ferron
+                .event_loop
                 .insert_source(from_screenshot, move |event, _, state| match event {
                     calloop::channel::Event::Msg(msg) => {
                         state.on_screen_shot_msg(&to_screenshot, msg)
@@ -110,7 +113,8 @@ impl DBusServers {
             dbus.conn_screen_shot = try_start(screenshot, is_session_instance);
 
             let (to_niri, from_gnome_shell) = calloop::channel::channel();
-            ferron.event_loop
+            ferron
+                .event_loop
                 .insert_source(from_gnome_shell, move |event, _, state| match event {
                     calloop::channel::Event::Msg(msg) => state.on_gnome_shell_msg(msg),
                     calloop::channel::Event::Closed => (),
@@ -124,7 +128,8 @@ impl DBusServers {
 
             let (to_niri, from_introspect) = calloop::channel::channel();
             let (to_introspect, from_niri) = async_channel::unbounded();
-            ferron.event_loop
+            ferron
+                .event_loop
                 .insert_source(from_introspect, move |event, _, state| match event {
                     calloop::channel::Event::Msg(msg) => {
                         state.on_introspect_msg(&to_introspect, msg)
@@ -138,7 +143,8 @@ impl DBusServers {
             #[cfg(feature = "xdp-gnome-screencast")]
             {
                 let (to_niri, from_screen_cast) = calloop::channel::channel();
-                ferron.event_loop
+                ferron
+                    .event_loop
                     .insert_source(from_screen_cast, {
                         move |event, _, state| match event {
                             calloop::channel::Event::Msg(msg) => state.on_screen_cast_msg(msg),
@@ -152,7 +158,8 @@ impl DBusServers {
 
             let (to_niri, from_a11y) = calloop::channel::channel();
             let (to_a11y, from_niri) = async_channel::unbounded();
-            ferron.event_loop
+            ferron
+                .event_loop
                 .insert_source(from_a11y, move |event, _, state| match event {
                     calloop::channel::Event::Msg(msg) => state.on_a11y_manager_msg(&to_a11y, msg),
                     calloop::channel::Event::Closed => (),
@@ -171,7 +178,8 @@ impl DBusServers {
         }
 
         let (to_niri, from_login1) = calloop::channel::channel();
-        ferron.event_loop
+        ferron
+            .event_loop
             .insert_source(from_login1, move |event, _, state| match event {
                 calloop::channel::Event::Msg(msg) => state.on_login1_msg(msg),
                 calloop::channel::Event::Closed => (),
@@ -187,7 +195,8 @@ impl DBusServers {
         }
 
         let (to_niri, from_locale1) = calloop::channel::channel();
-        ferron.event_loop
+        ferron
+            .event_loop
             .insert_source(from_locale1, move |event, _, state| match event {
                 calloop::channel::Event::Msg(msg) => state.on_locale1_msg(msg),
                 calloop::channel::Event::Closed => (),

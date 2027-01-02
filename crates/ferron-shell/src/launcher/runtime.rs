@@ -78,7 +78,7 @@ fn previous_word_boundary(text: &str, cursor: usize) -> usize {
         if text[previous..index]
             .chars()
             .next()
-            .is_some_and(|character| is_word_character(character))
+            .is_some_and(is_word_character)
         {
             break;
         }
@@ -729,7 +729,7 @@ impl LauncherApp {
                 &mut self.fonts,
                 &mut self.svgs,
                 &mut self.app_icons,
-                self.theme.clone(),
+                self.theme,
                 &self.query,
                 self.cursor,
                 true,
@@ -940,10 +940,10 @@ impl SeatHandler for LauncherApp {
             if let Some(keyboard) = self.keyboard.take() {
                 keyboard.release();
             }
-        } else if capability == Capability::Pointer {
-            if let Some(pointer) = self.pointer.take() {
-                pointer.release();
-            }
+        } else if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
         }
     }
 
@@ -1088,13 +1088,13 @@ impl PointerHandler for LauncherApp {
             }
             let hit = self.pointer_position.and_then(|p| self.hit(p));
             self.update_hover();
-            if matches!(event.kind, PointerEventKind::Motion { .. }) {
-                if let Some(Hit::Item(i) | Hit::ClipboardPin(i) | Hit::ClipboardDelete(i)) = hit {
-                    if i < self.active_item_len() && i != self.selected_index {
-                        self.selected_index = i;
-                        self.dirty = true;
-                    }
-                }
+            if matches!(event.kind, PointerEventKind::Motion { .. })
+                && let Some(Hit::Item(i) | Hit::ClipboardPin(i) | Hit::ClipboardDelete(i)) = hit
+                && i < self.active_item_len()
+                && i != self.selected_index
+            {
+                self.selected_index = i;
+                self.dirty = true;
             }
         }
         if moved && self.mode.is_none() && self.query.is_empty() && self.actions_progress < 1.0 {

@@ -5,8 +5,7 @@
 use crate::{
     config,
     conversation::api_key,
-    duck,
-    providers,
+    duck, providers,
     voice_config::{self as voices, Engine, Kind},
 };
 use serde_json::{Value, json};
@@ -92,6 +91,8 @@ fn start(command: &mut Command, missing: &str) -> Result<(u32, Option<std::proce
     Ok((id, output))
 }
 
+// A child is only removed once `try_wait` has reaped it.
+#[allow(clippy::zombie_processes)]
 fn finish(id: u32) -> bool {
     loop {
         {
@@ -127,12 +128,20 @@ fn kill(id: u32) {
 fn engine(kind: Kind, test: bool) -> Result<Engine> {
     if test {
         let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).map_err(|_| "Invalid request.")?;
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|_| "Invalid request.")?;
         let mut request: Value = serde_json::from_str(&line).map_err(|_| "Invalid request.")?;
-        if let Some(key) = request["key"].as_str().map(str::trim).filter(|k| !k.is_empty()) {
+        if let Some(key) = request["key"]
+            .as_str()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
             let _ = KEY.set(key.into());
         }
-        return serde_json::from_value(request["engine"].take()).map_err(|_| "Invalid request.".into());
+        return serde_json::from_value(request["engine"].take())
+            .map_err(|_| "Invalid request.".into());
     }
     let path = config::path().map_err(|_| "No settings directory.")?;
     voices::read(&path)
@@ -142,8 +151,14 @@ fn engine(kind: Kind, test: bool) -> Result<Engine> {
 
 fn local(kind: Kind, id: &str) -> Result<Command> {
     let (program, missing) = match kind {
-        Kind::Listen => ("sherpa-onnx-offline", "Download a speech to text model in Ferron AI settings."),
-        Kind::Speak => ("sherpa-onnx-offline-tts", "Download a voice in Ferron AI settings."),
+        Kind::Listen => (
+            "sherpa-onnx-offline",
+            "Download a speech to text model in Ferron AI settings.",
+        ),
+        Kind::Speak => (
+            "sherpa-onnx-offline-tts",
+            "Download a voice in Ferron AI settings.",
+        ),
     };
     let args = (!id.contains('/') && voices::runtime_ready())
         .then(|| voices::arguments(kind, &voices::models_dir(kind).join(id)))
@@ -169,7 +184,11 @@ fn key(engine: &Engine) -> Result<Option<String>> {
 
 /// Checks a choice without starting the microphone.
 fn check(kind: Kind, engine: &Engine) -> Result<()> {
-    if engine.custom { key(engine).and_then(|key| providers::check(kind, engine, key)) } else { local(kind, &engine.local).map(drop) }
+    if engine.custom {
+        key(engine).and_then(|key| providers::check(kind, engine, key))
+    } else {
+        local(kind, &engine.local).map(drop)
+    }
 }
 
 /// Wraps mono 16-bit audio.
@@ -198,14 +217,20 @@ fn transcribe(engine: &Engine, samples: &[i16]) -> Result<String> {
         let audio = wav(&pcm, RATE);
         // Live and final transcriptions can overlap.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let file = prepare()?.join(format!("speech-{}.wav", NEXT.fetch_add(1, Ordering::SeqCst)));
+        let file = prepare()?.join(format!(
+            "speech-{}.wav",
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
         fs::write(&file, audio).map_err(|_| "Cannot store audio.")?;
         // Results go to standard output or error, depending on the version.
         let log = file.with_extension("txt");
         let out = fs::File::create(&log).map_err(|_| "Cannot store text.")?;
         let err = out.try_clone().map_err(|_| "Cannot store text.")?;
         let mut command = local(Kind::Listen, &engine.local)?;
-        let (id, _) = start(command.arg(&file).stdout(out).stderr(err), "Speech to text is not installed.")?;
+        let (id, _) = start(
+            command.arg(&file).stdout(out).stderr(err),
+            "Speech to text is not installed.",
+        )?;
         let ok = finish(id);
         let output = fs::read_to_string(&log).unwrap_or_default();
         let _ = fs::remove_file(&file);
@@ -219,10 +244,11 @@ fn transcribe(engine: &Engine, samples: &[i16]) -> Result<String> {
 }
 
 fn recognized(output: &str) -> Option<String> {
-    output
-        .lines()
-        .rev()
-        .find_map(|l| serde_json::from_str::<Value>(l).ok()?["text"].as_str().map(str::to_owned))
+    output.lines().rev().find_map(|l| {
+        serde_json::from_str::<Value>(l).ok()?["text"]
+            .as_str()
+            .map(str::to_owned)
+    })
 }
 
 /// Finds where speech starts and ends, so the model only runs on real speech.
@@ -290,7 +316,12 @@ struct Live {
 
 /// Transcripts of the same words can differ in punctuation.
 fn same(a: &str, b: &str) -> bool {
-    let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let letters = |s: &str| {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
     letters(a) == letters(b)
 }
 
@@ -300,17 +331,30 @@ impl Live {
         let (out, texts) = mpsc::channel();
         let engine = engine.clone();
         // Providers bill or limit requests, so ask them less often.
-        let step = if engine.custom { RATE * 2 } else { RATE * 3 / 5 };
+        let step = if engine.custom {
+            RATE * 2
+        } else {
+            RATE * 3 / 5
+        };
         thread::spawn(move || {
             for samples in jobs {
                 // The complete sentence reports errors.
-                let Ok(text) = transcribe(&engine, &samples) else { return };
+                let Ok(text) = transcribe(&engine, &samples) else {
+                    return;
+                };
                 if out.send((samples.len(), text)).is_err() {
                     return;
                 }
             }
         });
-        Self { tx, texts, sent: 0, text: None, changed: 0, step }
+        Self {
+            tx,
+            texts,
+            sent: 0,
+            text: None,
+            changed: 0,
+            step,
+        }
     }
 
     /// Sends at every short pause between words, or after a while without one. Skips a turn
@@ -336,7 +380,9 @@ impl Live {
 
     /// Whether the microphone hears sounds, but no new words for a while.
     fn stale(&self) -> bool {
-        self.text.as_ref().is_some_and(|(size, text)| !text.is_empty() && *size >= self.changed + RATE * 6 / 5)
+        self.text
+            .as_ref()
+            .is_some_and(|(size, text)| !text.is_empty() && *size >= self.changed + RATE * 6 / 5)
     }
 
     /// Reuses the newest text if nothing was said after it.
@@ -345,7 +391,9 @@ impl Live {
             drop(self.tx);
             self.text = self.texts.iter().last();
         }
-        self.text.filter(|(size, text)| *size >= spoken && !text.is_empty()).map(|(_, text)| text)
+        self.text
+            .filter(|(size, text)| *size >= spoken && !text.is_empty())
+            .map(|(_, text)| text)
     }
 }
 
@@ -369,7 +417,14 @@ fn listen(test: bool) -> Result<()> {
     });
     let (id, output) = start(
         Command::new("pw-record")
-            .args(["--rate=16000", "--channels=1", "--format=s16", "--latency=40ms", "--raw", "-"])
+            .args([
+                "--rate=16000",
+                "--channels=1",
+                "--format=s16",
+                "--latency=40ms",
+                "--raw",
+                "-",
+            ])
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
         "Install pipewire-utils to use the microphone.",
@@ -387,8 +442,12 @@ fn listen(test: bool) -> Result<()> {
             kill(id);
             return Err("The microphone is unavailable.".into());
         }
-        let frame: Vec<i16> =
-            bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        let frame: Vec<i16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
         let volume = level(&frame);
         samples.extend(frame);
         frames += 1;
@@ -446,7 +505,10 @@ fn spoken(text: &str) -> String {
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            let open = i + 1 < lines.len() && !l.trim_end_matches(['*', '`']).ends_with(['.', '!', '?', ':', ';', ',']);
+            let open = i + 1 < lines.len()
+                && !l
+                    .trim_end_matches(['*', '`'])
+                    .ends_with(['.', '!', '?', ':', ';', ',']);
             format!("{l}{} ", if open { "." } else { "" })
         })
         .collect();
@@ -508,11 +570,18 @@ fn speak(test: bool, hold: bool) -> Result<()> {
     let engine = engine(Kind::Speak, test)?;
     check(Kind::Speak, &engine)?;
     let mut line = String::new();
-    io::stdin().lock().read_line(&mut line).map_err(|_| "Invalid request.")?;
+    io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|_| "Invalid request.")?;
     let text: String = serde_json::from_str(&line).map_err(|_| "Invalid request.")?;
     let (play, wait) = mpsc::channel();
     thread::spawn(move || {
-        for line in io::stdin().lock().lines().map_while(std::result::Result::ok) {
+        for line in io::stdin()
+            .lock()
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
             if line == "play" {
                 let _ = play.send(());
             }
@@ -541,7 +610,10 @@ fn speak(test: bool, hold: bool) -> Result<()> {
         duck::lower();
         emit(json!({"speaking": true}));
         let (id, _) = start(
-            Command::new("pw-play").arg(&file).stdout(Stdio::null()).stderr(Stdio::null()),
+            Command::new("pw-play")
+                .arg(&file)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
             "Install pipewire-utils to hear answers.",
         )?;
         if !finish(id) {
@@ -555,7 +627,17 @@ fn speak(test: bool, hold: bool) -> Result<()> {
 fn fetch(url: &str, sha256: &str, file: &Path, done: u64, part: u64, total: u64) -> Result<()> {
     let (id, _) = start(
         Command::new("curl")
-            .args(["-q", "--fail", "--silent", "--location", "--proto", "=https", "--retry", "2", "--output"])
+            .args([
+                "-q",
+                "--fail",
+                "--silent",
+                "--location",
+                "--proto",
+                "=https",
+                "--retry",
+                "2",
+                "--output",
+            ])
             .arg(file)
             .arg(url)
             .stdout(Stdio::null())
@@ -566,7 +648,9 @@ fn fetch(url: &str, sha256: &str, file: &Path, done: u64, part: u64, total: u64)
     let path = file.to_owned();
     thread::spawn(move || {
         while rx.recv_timeout(Duration::from_millis(250)) == Err(mpsc::RecvTimeoutError::Timeout) {
-            let size = fs::metadata(&path).map_or(0, |m| m.len() / 1_000_000).min(part);
+            let size = fs::metadata(&path)
+                .map_or(0, |m| m.len() / 1_000_000)
+                .min(part);
             emit(json!({"progress": (done + size) as f64 / total as f64}));
         }
     });
@@ -597,7 +681,9 @@ fn unpack(archive: &Path, name: &str, into: &Path, target: &Path) -> Result<()> 
         "Install tar to unpack models.",
     )?;
     if !finish(id) {
-        return Err("Could not unpack the download. Install bzip2 and check your disk space.".into());
+        return Err(
+            "Could not unpack the download. Install bzip2 and check your disk space.".into(),
+        );
     }
     if target.exists() {
         fs::remove_dir_all(target).map_err(|_| "Cannot replace the old model.")?;
@@ -621,13 +707,31 @@ fn install(id: &str) -> Result<()> {
     fs::create_dir_all(&temp).map_err(|_| "Cannot create the model folder.")?;
     let result = (|| {
         let archive = temp.join("download");
-        let first = if voices::runtime_ready() { 0 } else { voices::RUNTIME_MEGABYTES };
+        let first = if voices::runtime_ready() {
+            0
+        } else {
+            voices::RUNTIME_MEGABYTES
+        };
         let total = first + model.megabytes;
         if first > 0 {
-            fetch(&voices::runtime_url(), voices::RUNTIME_SHA256, &archive, 0, first, total)?;
+            fetch(
+                &voices::runtime_url(),
+                voices::RUNTIME_SHA256,
+                &archive,
+                0,
+                first,
+                total,
+            )?;
             unpack(&archive, voices::RUNTIME, &temp, &runtime)?;
         }
-        fetch(&model.url(), model.sha256, &archive, first, model.megabytes, total)?;
+        fetch(
+            &model.url(),
+            model.sha256,
+            &archive,
+            first,
+            model.megabytes,
+            total,
+        )?;
         unpack(&archive, model.id, &temp, &dir.join(model.id))
     })();
     let _ = fs::remove_dir_all(temp);
@@ -696,14 +800,19 @@ mod tests {
                 assert_ne!(heard, Heard::End);
             }
             let end = (0..400).position(|_| d.frame(after) == Heard::End);
-            assert!(end.is_some_and(|frames| frames < 170), "{before} {after} {end:?}");
+            assert!(
+                end.is_some_and(|frames| frames < 170),
+                "{before} {after} {end:?}"
+            );
         }
     }
 
     #[test]
     fn steady_background_noise_is_not_speech() {
         let mut d = Detector::default();
-        let heard = (0..3000).filter(|_| d.frame(0.006) != Heard::Nothing).count();
+        let heard = (0..3000)
+            .filter(|_| d.frame(0.006) != Heard::Nothing)
+            .count();
         assert_eq!(heard, 0);
     }
 
@@ -721,13 +830,20 @@ mod tests {
         assert_eq!(parts[0], "Firefox is open.");
         assert_eq!(parts.len(), 2);
         assert!(sentences("").is_empty());
-        assert!(sentences(&"word ".repeat(400)).iter().all(|s| s.len() < 420));
+        assert!(
+            sentences(&"word ".repeat(400))
+                .iter()
+                .all(|s| s.len() < 420)
+        );
     }
 
     #[test]
     fn audio_and_results_have_the_expected_format() {
         let data = wav(&[0, 0, 1, 0, 255, 255], RATE);
-        assert_eq!((data.len(), &data[..4], &data[36..40]), (50, &b"RIFF"[..], &b"data"[..]));
+        assert_eq!(
+            (data.len(), &data[..4], &data[36..40]),
+            (50, &b"RIFF"[..], &b"data"[..])
+        );
         let output = "Started\n{\"lang\": \"\", \"text\": \" Open Firefox.\"}\n---\nRTF: 0.1";
         assert_eq!(recognized(output).unwrap(), " Open Firefox.");
         assert!(recognized("nothing").is_none());

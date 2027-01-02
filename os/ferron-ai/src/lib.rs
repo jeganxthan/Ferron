@@ -91,11 +91,20 @@ pub trait Desktop {
         Err("Opening a browser is unavailable.".into())
     }
     /// Folders that fit a name, below another one or below home. More than one means that the name is not clear.
-    fn folders(&mut self, _name: &str, _inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    fn folders(
+        &mut self,
+        _name: &str,
+        _inside: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
         Vec::new()
     }
     /// Opens a terminal in a folder. `command` must be the user's own words.
-    fn open_terminal(&mut self, _app: &str, _folder: &std::path::Path, _command: Option<&str>) -> Result<()> {
+    fn open_terminal(
+        &mut self,
+        _app: &str,
+        _folder: &std::path::Path,
+        _command: Option<&str>,
+    ) -> Result<()> {
         Err("Opening a terminal in a folder is unavailable.".into())
     }
     /// Opens a folder in an app. `reuse` takes the window that the app just opened.
@@ -106,11 +115,15 @@ pub trait Desktop {
         Err("Workspace information is unavailable.".into())
     }
     fn windows(&mut self) -> Result<Vec<Target>>;
-    fn outputs(&mut self) -> Result<Vec<String>> { Ok(Vec::new()) }
+    fn outputs(&mut self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     fn apps(&mut self) -> Result<Vec<App>>;
     fn send(&mut self, action: Ipc) -> Result<()>;
     fn launch(&mut self, id: &str) -> Result<()>;
-    fn launch_new(&mut self, id: &str) -> Result<()> { self.launch(id) }
+    fn launch_new(&mut self, id: &str) -> Result<()> {
+        self.launch(id)
+    }
     /// The position of a window's tab, or of the focused one. Unknown by default.
     fn tab(&mut self, _window: Option<u64>) -> Result<Option<u8>> {
         Ok(None)
@@ -162,13 +175,22 @@ impl Desktop for Ferron {
     fn folders(&mut self, name: &str, inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
         discovery::folders(name, inside)
     }
-    fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
+    fn open_terminal(
+        &mut self,
+        app: &str,
+        folder: &std::path::Path,
+        command: Option<&str>,
+    ) -> Result<()> {
         let mut args = vec!["--open-terminal".as_ref(), app.as_ref(), folder.as_os_str()];
         args.extend(command.map(std::ffi::OsStr::new));
         apps_helper(&args)
     }
     fn open_folder(&mut self, app: &str, folder: &std::path::Path, reuse: bool) -> Result<()> {
-        let flag = if reuse { "--open-folder-here" } else { "--open-folder" };
+        let flag = if reuse {
+            "--open-folder-here"
+        } else {
+            "--open-folder"
+        };
         apps_helper(&[flag.as_ref(), app.as_ref(), folder.as_os_str()])
     }
     fn settings_page(&mut self, flag: &str) -> Result<()> {
@@ -176,10 +198,16 @@ impl Desktop for Ferron {
         if !discovery::is_flag(flag) {
             return Err("Unknown Settings page.".into());
         }
-        let mut child = Command::new("ferron-settings").arg(flag)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().map_err(|e| format!("Couldn't open Ferron Settings: {e}"))?;
-        std::thread::spawn(move || { let _ = child.wait(); });
+        let mut child = Command::new("ferron-settings")
+            .arg(flag)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Couldn't open Ferron Settings: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
     fn workspaces(&mut self) -> Result<Vec<ferron_ipc::Workspace>> {
@@ -206,10 +234,13 @@ impl Desktop for Ferron {
         let Response::Outputs(outputs) = self.request(Request::Outputs)? else {
             return Err("Unexpected outputs reply".into());
         };
-        let mut ordered: Vec<_> = outputs.into_values().filter_map(|o| {
-            let pos = o.logical?;
-            Some((pos.x, pos.y, o.name))
-        }).collect();
+        let mut ordered: Vec<_> = outputs
+            .into_values()
+            .filter_map(|o| {
+                let pos = o.logical?;
+                Some((pos.x, pos.y, o.name))
+            })
+            .collect();
         ordered.sort();
         Ok(ordered.into_iter().map(|(_, _, name)| name).collect())
     }
@@ -225,12 +256,23 @@ impl Desktop for Ferron {
     }
     fn tab(&mut self, window: Option<u64>) -> Result<Option<u8>> {
         let workspace = match window {
-            Some(id) => self.windows()?.iter().find(|w| w.id == id).and_then(|w| w.workspace),
+            Some(id) => self
+                .windows()?
+                .iter()
+                .find(|w| w.id == id)
+                .and_then(|w| w.workspace),
             None => None,
         };
-        Ok(self.workspaces()?
+        Ok(self
+            .workspaces()?
             .iter()
-            .find(|w| if window.is_some() { Some(w.id) == workspace } else { w.is_focused })
+            .find(|w| {
+                if window.is_some() {
+                    Some(w.id) == workspace
+                } else {
+                    w.is_focused
+                }
+            })
             .map(|w| w.idx))
     }
     fn launch(&mut self, id: &str) -> Result<()> {
@@ -275,7 +317,10 @@ fn apps_helper(args: &[&std::ffi::OsStr]) -> Result<()> {
 }
 
 fn mark_active(windows: &mut [Target], workspaces: &[ferron_ipc::Workspace]) {
-    let active = workspaces.iter().find(|w| w.is_focused).and_then(|w| w.active_window_id);
+    let active = workspaces
+        .iter()
+        .find(|w| w.is_focused)
+        .and_then(|w| w.active_window_id);
     for window in windows {
         window.focused = active == Some(window.id) && !window.minimized;
     }
@@ -483,7 +528,10 @@ mod tests {
             active_window_id,
         };
         let mut windows = [window(3, false), window(4, false), window(5, true)];
-        mark_active(&mut windows, &[workspace(1, false, Some(3)), workspace(2, true, Some(4))]);
+        mark_active(
+            &mut windows,
+            &[workspace(1, false, Some(3)), workspace(2, true, Some(4))],
+        );
         assert_eq!(windows.each_ref().map(|w| w.focused), [false, true, false]);
         mark_active(&mut windows, &[workspace(2, true, Some(5))]);
         assert!(!windows.iter().any(|w| w.focused));
