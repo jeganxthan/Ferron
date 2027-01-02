@@ -319,6 +319,14 @@ xdg-mime default ferron-fm.desktop inode/directory
 It needs `gio` (Trash, Open with), `wl-clipboard` (copy and paste) and
 fontconfig. It does not yet provide file dialogs or "Show in folder".
 
+<p align="center">
+  <img src="docs/ferron-docs/public/screenshots/files.png" alt="Files showing a home folder" width="920">
+</p>
+
+<p align="center">
+  <img src="docs/ferron-docs/public/screenshots/files-disk-usage.png" alt="Files disk usage view, largest folders first" width="920">
+</p>
+
 ## Install Ferron Desktop
 
 Use a test machine or separate account while the session is in development.
