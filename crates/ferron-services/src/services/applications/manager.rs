@@ -191,6 +191,12 @@ impl ApplicationManager {
         Ok(())
     }
 
+    /// Open a web address in the default browser.
+    pub fn open_url(&self, url: &str) -> Result<(), String> {
+        gio::AppInfo::launch_default_for_uri(url, None::<&gio::AppLaunchContext>)
+            .map_err(|error| format!("Could not open the browser: {error}"))
+    }
+
     /// Open a terminal in a folder. The command runs in the user's shell, which stays open.
     pub fn open_terminal(&self, desktop_id: &str, folder: &Path, command: Option<&str>) -> Result<(), String> {
         use std::process::{Command, Stdio};

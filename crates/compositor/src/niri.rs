@@ -1434,7 +1434,21 @@ impl State {
 
             let is_overview_open = self.ferron.layout.is_overview_open();
 
-            let mut surface = grab_on_layer(Layer::Overlay);
+            // The Dynamic Island keeps the keyboard until it is closed. Its commands can open a
+            // window on another output, which must not take the rest of the sentence.
+            let island = || {
+                self.ferron.mapped_layer_surfaces.keys().find_map(|surface| {
+                    (surface.namespace() == "ferron-island"
+                        && surface.layer() == Layer::Overlay
+                        && surface.cached_state().keyboard_interactivity
+                            == wlr_layer::KeyboardInteractivity::Exclusive)
+                        .then(|| KeyboardFocus::LayerShell {
+                            surface: surface.wl_surface().clone(),
+                        })
+                })
+            };
+
+            let mut surface = grab_on_layer(Layer::Overlay).or_else(island);
 
             if mon.render_above_top_layer() {
                 surface = surface.or_else(|| focus_on_layer(Layer::Overlay));

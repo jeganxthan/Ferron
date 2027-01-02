@@ -195,6 +195,7 @@ fn test(cfg: Config, prompt: String) -> Result<String, &'static str> {
 pub struct Ai {
     plugins: crate::ai_plugins::Plugins,
     persona: crate::ai_persona::Section,
+    search: crate::ai_search::Section,
     island: bool,
     listen: crate::ai_voice::Section,
     speak: crate::ai_voice::Section,
@@ -225,6 +226,7 @@ impl Ai {
             island: dynamic_island::path().is_file(),
             plugins: Default::default(),
             persona: crate::ai_persona::Section::load(),
+            search: crate::ai_search::Section::load(),
             listen: crate::ai_voice::Section::load(crate::voice_config::Kind::Listen),
             speak: crate::ai_voice::Section::load(crate::voice_config::Kind::Speak),
             selected: active_id(&cfg),
@@ -300,6 +302,7 @@ impl Ai {
         if self.plugins.show(ui) { return; }
         self.show_island(ui);
         self.persona.show(ui);
+        self.search.show(ui);
         self.listen.show(ui);
         self.speak.show(ui);
         if self.saving.is_some() {

@@ -4,6 +4,9 @@ use ai_config as config;
 #[path = "../../../os/ferron-ai/src/persona.rs"]
 mod persona;
 mod ai_persona;
+#[path = "../../../os/ferron-ai/src/search_config.rs"]
+mod search_config;
+mod ai_search;
 mod ai;
 mod ai_plugins;
 #[path="../../../os/ferron-ai/src/plugin_catalog.rs"]

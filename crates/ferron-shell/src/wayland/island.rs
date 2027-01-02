@@ -805,6 +805,15 @@ impl ShellApp {
         }
     }
 
+    /// The release of a held key goes to whoever has the keyboard now. Without this the key
+    /// would repeat forever, for example when a command opens a window on another screen.
+    pub(super) fn island_keyboard_left(&mut self) {
+        if let Some(island) = self.island.as_mut() {
+            island.held = None;
+            island.modifiers = Modifiers::default();
+        }
+    }
+
     pub(super) fn island_modifiers(&mut self, modifiers: Modifiers) {
         if let Some(island) = self.island.as_mut() {
             island.modifiers = modifiers;
@@ -830,6 +839,8 @@ impl ShellApp {
         }
         // The island keeps the keyboard, so the next question can be typed right away.
         island.input = Input::default();
+        // A key that is still down belongs to the sent text.
+        island.held = None;
         island.send = false;
         island.question = text.clone();
         island.notice = None;

@@ -2072,6 +2072,7 @@ impl KeyboardHandler for ShellApp {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        self.island_keyboard_left();
         if self
             .popup
             .as_ref()

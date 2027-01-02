@@ -474,6 +474,41 @@ fn keyboard_interactivity_exclusive_to_on_demand() {
 }
 
 #[test]
+fn island_keeps_keyboard_on_another_output() {
+    for (namespace, keeps) in [("ferron-island", true), ("other", false)] {
+        let mut f = Fixture::new();
+        f.add_output(1, (1920, 1080));
+        f.add_output(2, (1280, 720));
+        f.niri_focus_output(1);
+        let id = f.add_client();
+
+        let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
+        let surface = layer.surface.clone();
+        layer.set_configure_props(LayerConfigureProps {
+            anchor: Some(Anchor::Top),
+            size: Some((500, 50)),
+            kb_interactivity: Some(KeyboardInteractivity::Exclusive),
+            ..Default::default()
+        });
+        layer.commit();
+        f.roundtrip(id);
+        let layer = f.client(id).layer(&surface);
+        layer.attach_new_buffer();
+        layer.set_size(500, 50);
+        layer.ack_last_and_commit();
+        f.double_roundtrip(id);
+        f.niri_state().update_keyboard_focus();
+        let focus = f.ferron().keyboard_focus.clone();
+        assert!(matches!(focus, crate::ferron::KeyboardFocus::LayerShell { .. }));
+
+        // A window opens on the other output.
+        f.niri_focus_output(2);
+        f.niri_state().update_keyboard_focus();
+        assert_eq!(f.ferron().keyboard_focus == focus, keeps, "{namespace}");
+    }
+}
+
+#[test]
 fn focus_on_type_in_overview() {
     let config = r#"
     input {

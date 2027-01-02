@@ -89,6 +89,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ApplicationManager::new().launch_window(&desktop_id, flag == "--new-window")?;
             Ok(())
         }
+        Some("--open-url") => {
+            let url = args.next().ok_or("missing address")?;
+            if !url.starts_with("https://") {
+                return Err("expected an HTTPS address".into());
+            }
+            leave_caller_cgroup("browser");
+            ApplicationManager::new().open_url(&url)?;
+            Ok(())
+        }
         Some("--open-terminal") => {
             let desktop_id = args.next().ok_or("missing desktop ID")?;
             let folder = args.next().ok_or("missing folder")?;

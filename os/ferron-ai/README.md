@@ -353,6 +353,14 @@ terminal commands and mail are not part of them.
 If the first results leave out a word of the search, the search runs once more with that
 word made important, and the heading says what was searched.
 
+### Web search
+
+Settings → Ferron AI → Web search chooses the service. Tavily and Brave Search need a key,
+which is stored in Passwords. Without a key, Bing and Wikipedia are used. Bing often answers
+programs with unrelated pages, so only pages that mention the words of the search are kept.
+Pages for adults are always left out. If nothing fits, Ferron AI offers to open the search
+in the browser. `ferron-ai search "rust async tutorial"` shows the results of a search.
+
 ### Personality
 
 Settings → Ferron AI → Personality sets the name that the assistant uses for you and its
@@ -363,7 +371,8 @@ added.
 ### Commands in a terminal
 
 “Open terminal in path jsip and run npm start” finds the closest folder with that name, up
-to five levels below home, and runs the command there. “There” is the last folder. Only
+to five levels below home, and runs the command there. “Docs inside aether” looks below
+another folder, and “there” is the last one. Only
 the user's own words can run, never text from a model, a web page or a plugin. Commands
 that can delete, install or send something, or that combine several commands, need a yes.
 The list in `src/terminal.rs` is a safety net for mistakes, not a sandbox.

@@ -45,6 +45,8 @@ fn tab_name(asked: u8, got: u8) -> String {
 struct Chat {
     pending_close: Option<navigation::Pending>,
     pending_run: Option<terminal::Pending>,
+    /// A search that can be opened in the browser instead.
+    pending_browse: Option<String>,
     /// What "3", "no, I mean" and other short follow-ups refer to.
     topic: memory::Topic,
     /// The last answer came from the web or the model, so a short text can go on with it.
@@ -426,6 +428,10 @@ impl Chat {
         let before = std::mem::take(&mut self.topic);
         self.talking = matches!(before, memory::Topic::Search(_) | memory::Topic::Talk);
         let waits = self.pending_scan.is_some() || self.pending_close.is_some() || self.pending_run.is_some();
+        if let Some(reply) = self.browse(d, text, &before) {
+            self.topic = before;
+            return reply;
+        }
         // Corrections such as "no, I mean the language".
         if !waits && self.choices.is_empty() && let memory::Topic::Search(last) = &before {
             match memory::correction(text, last) {
@@ -465,14 +471,44 @@ impl Chat {
 
     fn search(&mut self, query: &str, corrected: bool) -> Result<String> {
         self.topic = memory::Topic::Search(query.into());
-        let results = crate::search::search(query);
-        if let Ok(results) = &results {
-            self.conversation.note_search(query, results);
-        }
+        let results = crate::search::search(query).map(|found| match found {
+            Some(results) => {
+                self.conversation.note_search(query, &results);
+                results
+            }
+            None => {
+                self.pending_browse = Some(query.into());
+                format!("I found no good results for “{query}”. Should I open it in your browser?")
+            }
+        });
         if !corrected {
             return results;
         }
         Ok(format!("{} I'll search for “{query}”.\n{}", self.sorry(), results.unwrap_or_else(|e| e)))
+    }
+
+    /// "Yes" after a search without good results, or "open it in the browser" after any search.
+    fn browse(&mut self, d: &mut impl Desktop, text: &str, before: &memory::Topic) -> Option<Result<String>> {
+        let offered = self.pending_browse.take();
+        let lower = text.trim().to_lowercase();
+        let plain = lower.trim_end_matches(['.', '!', '?']);
+        let query = if matches!(plain, "yes" | "yes please" | "open it" | "ok" | "okay" | "sure") {
+            offered?
+        } else if offered.is_some() && matches!(plain, "no" | "no thanks" | "cancel") {
+            return Some(Ok("Okay.".into()));
+        } else {
+            let memory::Topic::Search(last) = before else { return None };
+            let rest = plain.strip_prefix("please ").unwrap_or(plain).strip_prefix("open ")?;
+            let what = [" in the browser", " in my browser", " in browser", " in a browser"]
+                .iter()
+                .find_map(|end| rest.strip_suffix(end))?;
+            matches!(what, "it" | "this" | "that" | "them" | "the results" | "the search").then(|| last.clone())?
+        };
+        let url = reqwest::Url::parse_with_params("https://duckduckgo.com/", [("q", query.as_str())]);
+        Some(match url {
+            Ok(url) => d.open_url(url.as_str()).map(|_| format!("Searching for “{query}” in your browser.")),
+            Err(_) => Err("That search can't be opened.".into()),
+        })
     }
 
     fn ask(&mut self, text: &str) -> Result<String> {
@@ -1038,7 +1074,14 @@ mod tests {
                     name: name.into(), flag: flag.into(), names: vec![flag[2..].into()], keywords: vec![word.into()],
                 }).into())
         }
-        fn folders(&mut self, name: &str) -> Vec<std::path::PathBuf> {
+        fn open_url(&mut self, url: &str) -> Result<()> {
+            self.events.push(url.into());
+            Ok(())
+        }
+        fn folders(&mut self, name: &str, inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+            if let Some(inside) = inside {
+                return if name == "docs" { vec![inside.join(name)] } else { Vec::new() };
+            }
             if name.eq_ignore_ascii_case("jsip") { vec!["/work/jsip".into()] } else { Vec::new() }
         }
         fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
@@ -1262,6 +1305,19 @@ mod tests {
     }
 
     #[test]
+    fn a_search_can_continue_in_the_browser() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        chat.topic = memory::Topic::Search("rust & c".into());
+        chat.answer(&mut d, "open it in the browser").unwrap();
+        chat.pending_browse = Some("aether".into());
+        chat.answer(&mut d, "yes").unwrap();
+        chat.pending_browse = Some("aether".into());
+        assert_eq!(chat.answer(&mut d, "no").unwrap(), "Okay.");
+        let _ = chat.answer(&mut d, "yes");
+        assert_eq!(d.events, ["https://duckduckgo.com/?q=rust+%26+c", "https://duckduckgo.com/?q=aether"]);
+    }
+
+    #[test]
     fn opens_a_terminal_in_a_folder_and_runs_a_command() {
         let (mut chat, mut d) = (Chat::default(), Fake::default());
         assert!(chat.answer(&mut d, "open terminal in path jsip and run this command").unwrap().starts_with("Which command"));
@@ -1282,6 +1338,11 @@ mod tests {
         let reply = chat.answer(&mut d, "open terminal in jsip and split with firefox").unwrap();
         assert_eq!(steps(&d), ["terminal /work/jsip -"], "{reply}");
         assert!(reply.contains("side by side"), "{reply}");
+        d.events.clear();
+        chat.answer(&mut d, "open terminal in docs inside the jsip").unwrap();
+        chat.answer(&mut d, "open terminal in the docs folder of jsip and run ls").unwrap();
+        assert_eq!(d.events, ["terminal /work/jsip/docs -", "terminal /work/jsip/docs ls"]);
+        assert!(chat.answer(&mut d, "open terminal in src in jsip").unwrap_err().contains("“src” in /work/jsip"));
         assert!(chat.answer(&mut d, "open terminal in music").unwrap_err().contains("couldn't find"));
     }
 
@@ -1293,6 +1354,10 @@ mod tests {
 
     #[test]
     fn plans_an_editor_a_project_and_a_split() {
+        let text = "Open VS Code, load my project and split with terminal.";
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        chat.answer(&mut d, text).unwrap();
+        assert_eq!(steps(&d), ["folder aether", "new", "open Alacritty.desktop"]);
         let text = "Open VS Code, open my project and split with terminal.";
         // Everything at once.
         let (mut chat, mut d) = (Chat::default(), Fake::default());

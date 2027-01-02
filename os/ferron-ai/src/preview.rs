@@ -12,6 +12,7 @@ pub fn looks_like_command(phrase: &str) -> bool {
             "focus"
                 | "open"
                 | "launch"
+                | "load"
                 | "start"
                 | "run"
                 | "close"

@@ -144,7 +144,10 @@ fn key(text: &str) -> String {
     text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
-pub(crate) fn folders(name: &str) -> Vec<PathBuf> {
+pub(crate) fn folders(name: &str, inside: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(inside) = inside {
+        return find_folders(inside, name);
+    }
     match std::env::var_os("HOME") {
         Some(home) => find_folders(Path::new(&home), name),
         None => Vec::new(),

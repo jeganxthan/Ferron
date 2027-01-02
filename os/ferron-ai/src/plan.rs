@@ -37,7 +37,7 @@ struct Ask {
 
 /// Reads "open my project", "open the ferron project in vs code" or "open project ferron".
 fn project(phrase: &str) -> Option<Ask> {
-    let rest = ["open ", "launch ", "start ", "go to ", "switch to "]
+    let rest = ["open ", "load ", "launch ", "start ", "go to ", "switch to "]
         .iter()
         .find_map(|p| phrase.strip_prefix(p))?;
     let rest = rest.replace(" with ", " in ").replace(" on ", " in ").replace(" using ", " in ");
@@ -597,6 +597,7 @@ mod tests {
             Some(Ask { name: name.into(), app: app.map(Into::into), tab })
         };
         assert_eq!(project("open my project"), ask("", None, None));
+        assert_eq!(project("load my project"), ask("", None, None));
         assert_eq!(project("open the ferron shell project"), ask("ferron shell", None, None));
         assert_eq!(project("open project ferron in vs code"), ask("ferron", Some("vs code"), None));
         assert_eq!(project("open my project in vs code in tab 2"), ask("", Some("vs code"), Some(2)));

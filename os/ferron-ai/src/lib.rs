@@ -86,8 +86,12 @@ pub trait Desktop {
     fn projects(&mut self) -> Vec<Project> {
         Vec::new()
     }
-    /// Folders that fit a name. More than one means that the name is not clear.
-    fn folders(&mut self, _name: &str) -> Vec<std::path::PathBuf> {
+    /// Opens a web address in the default browser.
+    fn open_url(&mut self, _url: &str) -> Result<()> {
+        Err("Opening a browser is unavailable.".into())
+    }
+    /// Folders that fit a name, below another one or below home. More than one means that the name is not clear.
+    fn folders(&mut self, _name: &str, _inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
         Vec::new()
     }
     /// Opens a terminal in a folder. `command` must be the user's own words.
@@ -152,8 +156,11 @@ impl Desktop for Ferron {
     fn projects(&mut self) -> Vec<Project> {
         discovery::projects()
     }
-    fn folders(&mut self, name: &str) -> Vec<std::path::PathBuf> {
-        discovery::folders(name)
+    fn open_url(&mut self, url: &str) -> Result<()> {
+        apps_helper(&["--open-url".as_ref(), url.as_ref()])
+    }
+    fn folders(&mut self, name: &str, inside: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+        discovery::folders(name, inside)
     }
     fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
         let mut args = vec!["--open-terminal".as_ref(), app.as_ref(), folder.as_os_str()];

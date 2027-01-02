@@ -155,6 +155,19 @@ fn short(folder: &Path) -> String {
     }
 }
 
+/// "The docs folder" is "docs".
+fn bare(name: &str) -> &str {
+    let mut name = name.trim();
+    while eat(&mut name, &["the", "my", "path", "folder", "directory", "of"]) {}
+    let mut name = name.trim();
+    for end in [" folder", " directory", " path"] {
+        if name.to_ascii_lowercase().ends_with(end) {
+            name = name[..name.len() - end.len()].trim();
+        }
+    }
+    name
+}
+
 impl Chat {
     pub(super) fn terminal(&mut self, d: &mut impl Desktop, text: &str) -> Option<Result<String>> {
         if let Some(mut wait) = self.pending_run.take()
@@ -225,7 +238,19 @@ impl Chat {
         if let Some(name) = project.or((lower == "project").then_some("")) {
             return super::plan::find_project(d.projects(), name).map(|p| p.path);
         }
-        let found = d.folders(name);
+        let mut found = d.folders(name, None);
+        // "Docs inside the aether folder". A folder with the whole name comes first.
+        let nested = [" inside ", " within ", " under ", " in ", " of ", " from "]
+            .iter()
+            .find_map(|p| lower.find(p).map(|at| (&name[..at], &name[at + p.len()..])));
+        if found.is_empty() && lower.len() == name.len() && let Some((child, parent)) = nested {
+            let parent = self.folder(d, Some(bare(parent)))?;
+            let child = bare(child);
+            found = d.folders(child, Some(&parent));
+            if found.is_empty() {
+                return Err(format!("I couldn't find a folder named “{child}” in {}.", short(&parent)));
+            }
+        }
         match found.as_slice() {
             [] => Err(format!("I couldn't find a folder named “{name}” in your home folder.")),
             [one] => Ok(one.clone()),

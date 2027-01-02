@@ -1,5 +1,6 @@
 mod harness;
 mod persona;
+mod search_config;
 mod plugin_catalog;
 mod plugin_host;
 mod plugins;
@@ -74,6 +75,7 @@ fn run(args: &[&str]) -> Result<Value> {
     let mut d = Ferron::default();
     let (mode, args) = match args {
         ["tools"] => return Ok(harness::tools(&mut d)),
+        ["search", words @ ..] if !words.is_empty() => return Ok(json!({"results": search::search(&words.join(" "))?})),
         ["plan", words @ ..] if !words.is_empty() => return chat::plan::preview(&mut d, &words.join(" ")),
         ["context"] => return harness::context(&mut d),
         ["windows"] => return Ok(json!(d.windows()?)),
