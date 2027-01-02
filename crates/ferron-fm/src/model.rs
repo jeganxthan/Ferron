@@ -4,12 +4,15 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 pub struct Entry {
     pub name: OsString,
     pub label: String,
     key: String,
     pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 /// A folder to be read away from the UI thread.
@@ -32,21 +35,23 @@ struct Pending {
     select: Option<OsString>,
 }
 
-/// Lists a folder without a stat per file: the type comes with the directory
-/// entry, and only symlinks are followed to see whether they lead to a folder.
+/// Lists a folder with each entry's size and time, describing what a symlink
+/// leads to. Runs on a worker thread.
 pub fn read_entries(dir: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for item in fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
-        let is_dir = match item.file_type() {
-            Ok(t) if t.is_symlink() => item.path().is_dir(),
-            Ok(t) => t.is_dir(),
-            Err(_) => false,
+        let meta = match item.file_type() {
+            Ok(t) if t.is_symlink() => fs::metadata(item.path()).or_else(|_| item.metadata()),
+            _ => item.metadata(),
         };
+        let is_dir = meta.as_ref().is_ok_and(|m| m.is_dir());
+        let size = meta.as_ref().map_or(0, |m| m.len());
+        let modified = meta.ok().and_then(|m| m.modified().ok());
         let name = item.file_name();
         let label = name.to_string_lossy().into_owned();
         let key = label.to_lowercase();
-        entries.push(Entry { name, label, key, is_dir });
+        entries.push(Entry { name, label, key, is_dir, size, modified });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.key.cmp(&b.key)));
     Ok(entries)
@@ -110,6 +115,14 @@ impl Browser {
 
     pub fn row(&self, index: usize) -> Option<&Entry> {
         self.visible.get(index).map(|&i| &self.entries[i])
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
     }
 
     /// Nothing while another folder is on its way, so that no action lands on
@@ -192,6 +205,11 @@ impl Browser {
             self.select_name(&name);
         }
         changed
+    }
+
+    /// Opens `dir` with `name` selected.
+    pub fn open_dir_selecting(&mut self, dir: PathBuf, name: Option<OsString>) {
+        self.ask(dir, Step::Open, name);
     }
 
     pub fn open_dir(&mut self, dir: PathBuf) {

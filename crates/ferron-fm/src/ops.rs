@@ -4,7 +4,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +58,37 @@ pub fn trash(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+}
+
+/// Adds up the files under `dir`, without following links or entering other
+/// drives. The flag is false if something could not be read or it was cancelled.
+pub fn folder_size(dir: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(u64)) -> (u64, bool) {
+    let Ok(top) = dir.symlink_metadata() else { return (0, false) };
+    let (mut total, mut complete) = (0, true);
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(items) = fs::read_dir(&folder) else {
+            complete = false;
+            continue;
+        };
+        for item in items {
+            if cancel.load(Ordering::Relaxed) {
+                return (total, false);
+            }
+            // Does not follow symlinks.
+            match item.and_then(|i| Ok((i.metadata()?, i))) {
+                Ok((meta, item)) if meta.is_dir() => {
+                    if meta.dev() == top.dev() {
+                        folders.push(item.path());
+                    }
+                }
+                Ok((meta, _)) => total += meta.len(),
+                Err(_) => complete = false,
+            }
+        }
+        progress(total);
+    }
+    (total, complete)
 }
 
 /// `name`, then `name (2)`, `name (3)`, keeping a file's extension last.
@@ -259,6 +290,14 @@ mod tests {
 
     fn run(from: &Path, into: &Path, moving: bool) -> io::Result<PathBuf> {
         transfer(from, into, moving, &AtomicBool::new(false), &mut |_| {})
+    }
+
+    #[test]
+    fn folder_size_counts_files_but_not_link_targets() {
+        let d = Dir::new(&std::env::temp_dir(), "size");
+        let link = fs::symlink_metadata(d.path("src/link")).unwrap().len();
+        let (total, complete) = folder_size(&d.path("src"), &AtomicBool::new(false), &mut |_| {});
+        assert_eq!((total, complete), (3 + 4 + link, true));
     }
 
     #[test]

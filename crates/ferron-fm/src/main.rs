@@ -1,10 +1,14 @@
 //! Ferron file manager: CPU-rendered, and it gives its frame buffers back when idle.
 
+mod format;
 mod model;
 mod ops;
+mod places;
 mod theme;
+mod usage;
 mod view;
 
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -60,6 +64,11 @@ enum Message {
     Loaded(u64, io::Result<Vec<Entry>>),
     Progress(u64),
     Done(Result<Done, String>),
+    /// Bytes counted for a folder, and once finished whether all was readable.
+    Size(PathBuf, u64, Option<bool>),
+    /// Files and bytes a disk usage scan has counted.
+    Scanning(u64, u64, u64),
+    Scanned(u64, Option<(usage::Node, u64)>),
 }
 
 struct Done {
@@ -130,6 +139,15 @@ struct App {
     rename: Option<(PathBuf, TextField)>,
     clip: Option<Clip>,
     colors: Palette,
+
+    home: PathBuf,
+    places: places::Sections,
+    hits: view::Hits,
+    sizes: HashMap<PathBuf, (u64, bool)>,
+    /// Stops the size calculation under way.
+    sizing: Arc<AtomicBool>,
+    usage: Option<usage::Session>,
+    last_scan: u64,
 }
 
 impl App {
@@ -161,10 +179,163 @@ impl App {
     }
 
     fn navigate(&mut self, go: impl FnOnce(&mut Browser)) {
+        self.usage = None;
         go(&mut self.browser);
+        if self.browser.loading() {
+            self.stop_sizing();
+        }
         self.rename = None;
         self.last_click = None;
         self.dirty = true;
+    }
+
+    fn stop_sizing(&mut self) {
+        self.sizing.store(true, Ordering::Relaxed);
+        // A half-counted total must not look like an answer.
+        self.sizes.retain(|_, (_, done)| *done);
+    }
+
+    /// Adds up the folder on the row, replacing any calculation under way.
+    fn calculate_size(&mut self, row: usize) {
+        if self.browser.loading() {
+            return;
+        }
+        let Some(entry) = self.browser.row(row).filter(|e| e.is_dir) else { return };
+        let path = self.browser.dir.join(&entry.name);
+        self.stop_sizing();
+        self.sizing = Arc::new(AtomicBool::new(false));
+        self.sizes.insert(path.clone(), (0, false));
+        self.dirty = true;
+        let (cancel, sender) = (self.sizing.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let (total, complete) = ops::folder_size(&path, &cancel, &mut |bytes| {
+                if last.elapsed() >= Duration::from_millis(200) {
+                    last = Instant::now();
+                    let _ = sender.send(Message::Size(path.clone(), bytes, None));
+                }
+            });
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = sender.send(Message::Size(path, total, Some(complete)));
+            }
+        });
+    }
+
+    fn open_usage(&mut self) {
+        self.rename = None;
+        self.stop_sizing();
+        self.last_scan += 1;
+        let session = usage::Session::new(self.last_scan, self.browser.dir.clone());
+        let (id, dir, cancel) = (session.id, session.dir.clone(), session.cancel.clone());
+        self.usage = Some(session);
+        self.dirty = true;
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let tree = usage::scan(&dir, &cancel, &mut |files, bytes| {
+                if last.elapsed() >= Duration::from_millis(200) {
+                    last = Instant::now();
+                    let _ = sender.send(Message::Scanning(id, files, bytes));
+                }
+            });
+            let _ = sender.send(Message::Scanned(id, tree));
+        });
+    }
+
+    fn close_usage(&mut self) {
+        self.usage = None;
+        self.dirty = true;
+    }
+
+    /// Keeps the selected row of the tree on screen.
+    fn reveal_in_usage(&mut self) {
+        let rows = self.rows_on_screen().max(1);
+        let Some(session) = &mut self.usage else { return };
+        let count = session.rows().len();
+        session.selected = session.selected.min(count.saturating_sub(1));
+        let first = session.scroll as usize;
+        if session.selected < first {
+            session.scroll = session.selected as f64;
+        } else if session.selected >= first + rows {
+            session.scroll = (session.selected + 1 - rows) as f64;
+        }
+        session.scroll = session.scroll.min(count.saturating_sub(rows) as f64);
+        self.dirty = true;
+    }
+
+    /// Leaves the tree for the folder holding the selected row.
+    fn show_in_folder(&mut self) {
+        let Some((dir, name)) = self.usage.as_mut().and_then(usage::Session::location) else { return };
+        self.navigate(|b| b.open_dir_selecting(dir, name));
+    }
+
+    fn usage_key(&mut self, sym: Keysym) {
+        let Modifiers { ctrl, alt, .. } = self.modifiers;
+        let page = self.rows_on_screen().max(1) as isize;
+        let Some(session) = &mut self.usage else { return };
+        let mut by = 0_isize;
+        match sym {
+            Keysym::q | Keysym::w if ctrl => return self.close(),
+            Keysym::u if ctrl => return self.close_usage(),
+            Keysym::Escape | Keysym::BackSpace | Keysym::XF86_Back => return self.close_usage(),
+            Keysym::Left if alt => return self.close_usage(),
+            Keysym::F5 => return self.open_usage(),
+            Keysym::Return | Keysym::KP_Enter => return self.show_in_folder(),
+            Keysym::Left => session.collapse(),
+            Keysym::Right => session.expand(),
+            Keysym::space => session.toggle(session.selected),
+            Keysym::Up => by = -1,
+            Keysym::Down => by = 1,
+            Keysym::Page_Up => by = -page,
+            Keysym::Page_Down => by = page,
+            Keysym::Home => by = isize::MIN,
+            Keysym::End => by = isize::MAX,
+            _ => return,
+        }
+        session.selected = session.selected.saturating_add_signed(by);
+        self.reveal_in_usage();
+    }
+
+    fn click(&mut self, x: i32, y: i32, time: u32) {
+        let Some(hit) = self.hits.at(x * self.scale, y * self.scale).cloned() else { return };
+        match hit {
+            view::Hit::Usage => {
+                if self.usage.is_some() {
+                    self.close_usage();
+                } else {
+                    self.open_usage();
+                }
+            }
+            view::Hit::Row(row) if self.usage.is_some() => {
+                if let Some(session) = &mut self.usage {
+                    session.selected = row;
+                    session.toggle(row);
+                }
+                self.reveal_in_usage();
+            }
+            view::Hit::Back if self.usage.is_some() => self.close_usage(),
+            view::Hit::Back => self.navigate(Browser::go_back),
+            view::Hit::Forward => self.navigate(Browser::go_forward),
+            view::Hit::Up => self.navigate(Browser::go_parent),
+            view::Hit::Folder(dir) => self.navigate(|b| b.open_dir(dir)),
+            view::Hit::Size(row) => {
+                self.browser.selected = row;
+                self.last_click = None;
+                self.calculate_size(row);
+            }
+            view::Hit::Row(row) if row < self.browser.len() => {
+                let double = self
+                    .last_click
+                    .is_some_and(|(r, t)| r == row && time.wrapping_sub(t) <= DOUBLE_CLICK_MS);
+                self.browser.selected = row;
+                self.last_click = Some((row, time));
+                self.dirty = true;
+                if double {
+                    self.activate();
+                }
+            }
+            view::Hit::Row(_) => {}
+        }
     }
 
     /// Reads a folder on its own thread, so a hung drive blocks nothing else.
@@ -182,6 +353,7 @@ impl App {
                 if self.browser.loaded(id, result) {
                     self.scroll = 0.0;
                     self.rename = None;
+                    self.sizes.clear();
                     self.window.set_title(self.browser.dir.display().to_string());
                 }
                 self.changed();
@@ -193,6 +365,37 @@ impl App {
                 }
             }
             Message::Done(result) => self.finished(result),
+            Message::Scanning(id, files, bytes) => {
+                if let Some(session) = self.usage.as_mut().filter(|s| s.id == id) {
+                    session.counted = (files, bytes);
+                    self.dirty = true;
+                }
+            }
+            Message::Scanned(id, tree) => {
+                // A reply for a view that was closed is dropped here.
+                let Some(session) = self.usage.as_mut().filter(|s| s.id == id) else { return };
+                match tree {
+                    Some((root, unreadable)) => {
+                        session.root = Some(root);
+                        session.unreadable = unreadable;
+                        self.dirty = true;
+                    }
+                    None => {
+                        self.notice = Some(("That folder could not be scanned".into(), true));
+                        self.close_usage();
+                    }
+                }
+            }
+            Message::Size(path, bytes, done) => {
+                // Late replies for a cancelled folder find no entry.
+                if let Some(size) = self.sizes.get_mut(&path) {
+                    *size = (bytes, done.is_some());
+                    self.dirty = true;
+                }
+                if done == Some(false) {
+                    self.notice = Some(("Some files could not be read; the size is a minimum".into(), true));
+                }
+            }
         }
     }
 
@@ -243,6 +446,8 @@ impl App {
                 None
             }
         };
+        self.stop_sizing();
+        self.sizes.clear();
         self.browser.reload(select.and_then(|p| p.file_name().map(ToOwned::to_owned)));
         self.dirty = true;
         // Closing was waiting for this.
@@ -363,7 +568,11 @@ impl App {
             upper @ 0x41..=0x5a => Keysym::new(upper + 0x20),
             _ => event.keysym,
         };
+        if self.usage.is_some() {
+            return self.usage_key(sym);
+        }
         match sym {
+            Keysym::u if ctrl => return self.open_usage(),
             Keysym::Left if alt => return self.navigate(Browser::go_back),
             Keysym::Right if alt => return self.navigate(Browser::go_forward),
             Keysym::Up if alt => return self.navigate(Browser::go_parent),
@@ -377,6 +586,7 @@ impl App {
             Keysym::v if ctrl && !repeat => return self.paste(),
             Keysym::Delete if !repeat && !ctrl && !alt => return self.trash(),
             Keysym::F2 => return self.start_rename(),
+            Keysym::space if ctrl => return self.calculate_size(self.browser.selected),
             Keysym::h if ctrl => self.browser.toggle_hidden(),
             Keysym::F5 => self.browser.reload(None),
             Keysym::Escape if self.browser.query.is_empty() => {
@@ -384,6 +594,7 @@ impl App {
                     running.cancel.store(true, Ordering::Relaxed);
                 }
                 self.notice = None;
+                self.stop_sizing();
             }
             Keysym::Escape => self.browser.clear_query(),
             Keysym::BackSpace if ctrl => self.browser.clear_query(),
@@ -416,25 +627,10 @@ impl App {
         match event.kind {
             PointerEventKind::Press { button, time, .. } => match button {
                 _ if self.rename.take().is_some() => self.dirty = true,
+                BTN_SIDE | BTN_BACK if self.usage.is_some() => self.close_usage(),
                 BTN_SIDE | BTN_BACK => self.navigate(Browser::go_back),
                 BTN_EXTRA | BTN_FORWARD => self.navigate(Browser::go_forward),
-                BTN_LEFT => {
-                    let Some(row) = view::row_at(event.position.1 as i32, self.scroll) else {
-                        return;
-                    };
-                    if row >= self.browser.len() {
-                        return;
-                    }
-                    let double = self.last_click.is_some_and(|(r, t)| {
-                        r == row && time.wrapping_sub(t) <= DOUBLE_CLICK_MS
-                    });
-                    self.browser.selected = row;
-                    self.last_click = Some((row, time));
-                    self.dirty = true;
-                    if double {
-                        self.activate();
-                    }
-                }
+                BTN_LEFT => self.click(event.position.0 as i32, event.position.1 as i32, time),
                 _ => {}
             },
             PointerEventKind::Axis { time, horizontal, vertical, source } => {
@@ -444,6 +640,7 @@ impl App {
                 if touch || horizontal.stop || vertical.stop {
                     let stop = horizontal.stop || vertical.stop;
                     match self.swipe.feed(time, horizontal.absolute, vertical.absolute, stop) {
+                        Some(Swipe::Back) if self.usage.is_some() => return self.close_usage(),
                         Some(Swipe::Back) => return self.navigate(Browser::go_back),
                         Some(Swipe::Forward) => return self.navigate(Browser::go_forward),
                         None => {}
@@ -456,7 +653,13 @@ impl App {
                 } else {
                     vertical.absolute / f64::from(view::ROW)
                 };
-                if rows != 0.0 {
+                let screen = self.rows_on_screen();
+                if let Some(session) = self.usage.as_mut().filter(|_| rows != 0.0) {
+                    let max = session.rows().len().saturating_sub(screen) as f64;
+                    let before = session.scroll as usize;
+                    session.scroll = (session.scroll + rows).clamp(0.0, max);
+                    self.dirty |= session.scroll as usize != before;
+                } else if rows != 0.0 {
                     let before = self.scroll as usize;
                     self.scroll += rows;
                     self.clamp_scroll();
@@ -494,10 +697,18 @@ impl App {
             (Some((text, error)), None) => Some((text.as_str(), *error)),
             (None, None) => None,
         };
-        let over = view::Overlay { rename: self.rename.as_ref().map(|(_, f)| f), notice };
+        let over = view::Overlay {
+            rename: self.rename.as_ref().map(|(_, f)| f),
+            notice,
+            sizes: &self.sizes,
+            places: &self.places,
+            home: &self.home,
+            usage: self.usage.as_ref(),
+        };
         let first = self.scroll as usize;
         let scale = self.scale;
-        view::draw(&mut canvas, &mut self.fonts, &self.browser, &over, &self.colors, first, scale);
+        self.hits =
+            view::draw(&mut canvas, &mut self.fonts, &self.browser, &over, &self.colors, first, scale);
 
         let surface = self.window.wl_surface();
         surface.set_buffer_scale(self.scale);
@@ -677,6 +888,8 @@ impl KeyboardHandler for App {
         _: &[Keysym],
     ) {
         // Pick up a theme changed while the window was in the background.
+        self.places = places::load(&self.home);
+        self.dirty = true;
         let colors = Palette::load();
         if colors != self.colors {
             self.colors = colors;
@@ -787,11 +1000,8 @@ delegate_xdg_window!(App);
 delegate_registry!(App);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let start = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/"));
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let start = std::env::args_os().nth(1).map_or_else(|| home.clone(), PathBuf::from);
     let start = std::fs::canonicalize(&start).unwrap_or(start);
 
     let conn = Connection::connect_to_env()?;
@@ -854,6 +1064,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rename: None,
         clip: None,
         colors: Palette::load(),
+        places: places::load(&home),
+        home,
+        hits: view::Hits::default(),
+        sizes: HashMap::new(),
+        sizing: Arc::default(),
+        usage: None,
+        last_scan: 0,
     };
 
     while !app.exit {
