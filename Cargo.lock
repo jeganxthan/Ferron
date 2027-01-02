@@ -1778,6 +1778,7 @@ dependencies = [
  "ferron-themes",
  "resvg 0.45.1",
  "swash",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -83,6 +83,9 @@ nfs-utils
 nilfs-utils
 nmap
 noto-fonts
+noto-fonts-emoji
+gtk4
+wl-clipboard
 ntfsprogs
 nvme-cli
 open-iscsi

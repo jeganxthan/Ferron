@@ -154,64 +154,43 @@ pub(crate) fn folders(name: &str, inside: Option<&Path>) -> Vec<PathBuf> {
     }
 }
 
-/// Searches below home, level by level. The closest folder with that name wins, and a part of
-/// a name only counts if no folder has the whole one.
+/// A path is explicit. A spoken basename must be checked at every depth.
 fn find_folders(home: &Path, name: &str) -> Vec<PathBuf> {
-    let direct = match name.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
-        // An absolute path replaces home.
-        None => home.join(name),
-    };
-    if direct.is_dir() && direct != home {
-        return vec![direct];
+    if name.contains('/') || matches!(name, "." | "..") {
+        let path = home.join(name.strip_prefix("~/").unwrap_or(name));
+        return path.is_dir().then_some(path).into_iter().collect();
     }
     let wanted = key(name);
-    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).map(key).filter(|w| !w.is_empty()).collect();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let mut similar: Vec<PathBuf> = Vec::new();
-    let mut left = 20_000;
-    let mut next = vec![home.to_owned()];
-    for _ in 0..5 {
-        let mut exact = Vec::new();
-        let mut close = Vec::new();
-        let mut deeper = Vec::new();
-        for folder in next {
-            let parent = if folder == home { String::new() } else { folder.file_name().map(|n| key(&n.to_string_lossy())).unwrap_or_default() };
-            let Ok(all) = fs::read_dir(&folder) else { continue };
-            for entry in all.flatten() {
-                let file = entry.file_name();
-                let file = file.to_string_lossy();
-                if file.starts_with('.')
-                    || matches!(&*file, "node_modules" | "target" | "__pycache__")
-                    || left == 0
-                    || !entry.file_type().is_ok_and(|t| t.is_dir())
-                {
-                    continue;
-                }
-                left -= 1;
-                let own = key(&file);
-                // "Desktop jsip" is the jsip folder on the desktop.
-                if own == wanted || !own.is_empty() && !parent.is_empty() && format!("{parent}{own}") == wanted {
-                    exact.push(entry.path());
-                } else if words.iter().all(|w| own.contains(w)) {
-                    close.push(entry.path());
-                }
-                deeper.push(entry.path());
+    if wanted.is_empty() { return Vec::new(); }
+    let words: Vec<_> = name.split(|c: char| !c.is_alphanumeric()).map(key)
+        .filter(|w| !w.is_empty()).collect();
+    let mut exact = Vec::new();
+    let mut qualified = Vec::new();
+    let mut similar = Vec::new();
+    let mut stack = vec![(home.to_owned(), String::new())];
+    while let Some((folder, parent)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(folder) else { continue };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            if file.starts_with('.') { continue; }
+            let own = key(&file);
+            if own == wanted {
+                exact.push(entry.path());
+            } else if !parent.is_empty() && !own.is_empty() && wanted.strip_prefix(&parent) == Some(&own) {
+                qualified.push(entry.path());
+            } else if exact.is_empty() && qualified.is_empty() && words.iter().all(|w| own.contains(w)) {
+                similar.push(entry.path());
+            }
+            if !matches!(&*file, "node_modules" | "target" | "__pycache__") {
+                stack.push((entry.path(), own));
             }
         }
-        if !exact.is_empty() {
-            exact.sort();
-            return exact;
-        }
-        if similar.is_empty() {
-            close.sort();
-            similar = close;
-        }
-        next = deeper;
     }
-    similar
+    let mut found = if !exact.is_empty() { exact } else if !qualified.is_empty() { qualified } else { similar };
+    found.sort();
+    found
 }
 
 /// Editors store folders as file addresses, where a space is "%20".
@@ -269,7 +248,7 @@ mod tests {
             find("notes"), find("b notes"), find("secret"),
         ];
         fs::remove_dir_all(&home).unwrap();
-        assert_eq!(results[0], ["Desktop/jsip"]);
+        assert_eq!(results[0], ["Desktop/jsip", "work/old/jsip"]);
         assert_eq!(results[1], ["Desktop/jsip/JSIP-mobile"]);
         assert_eq!(results[2], ["Desktop/jsip"]);
         assert_eq!(results[3], ["Desktop/jsip"]);

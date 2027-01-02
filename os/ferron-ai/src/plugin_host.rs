@@ -22,6 +22,9 @@ pub struct Item {
     pub detail: String,
     #[serde(default)]
     pub text: String,
+    /// What "explain the second one" is about, such as "pull request owner/name#12".
+    #[serde(default)]
+    pub ask: String,
 }
 
 pub fn request(
@@ -31,7 +34,8 @@ pub fn request(
     text: &str,
 ) -> Result<Reply, &'static str> {
     let mut child = Command::new("timeout")
-        .arg("50")
+        // A sign-in can wait for the user in the browser.
+        .arg(if action == "connect" { "180" } else { "50" })
         .arg(plugin.program()?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
