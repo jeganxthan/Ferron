@@ -405,6 +405,7 @@ impl Center {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn scrollable(&self) -> bool {
         !self.cards.is_empty() && self.limit > 0
     }
