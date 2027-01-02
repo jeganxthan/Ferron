@@ -1,5 +1,6 @@
 //! Ferron file manager: CPU-rendered, and it gives its frame buffers back when idle.
 
+mod apps;
 mod clipboard;
 mod dnd;
 mod menu;
@@ -93,6 +94,8 @@ enum Message {
     /// Files and bytes a disk usage scan has counted.
     Scanning(u64, u64, u64),
     Scanned(u64, Option<(usage::Node, u64)>),
+    /// Where to show it, a file, and the applications that can open it.
+    Apps((i32, i32), PathBuf, Vec<apps::Application>),
     /// The file list another app sent, and the folder it was dropped on.
     Dropped(io::Result<Vec<u8>>, PathBuf),
 }
@@ -592,6 +595,7 @@ impl App {
                     }
                 }
             }
+            Message::Apps(at, file, apps) => self.show_apps(at, file, apps),
             Message::Dropped(list, into) => self.dropped(list, into),
             Message::Progress(bytes) => {
                 if let Some(running) = &mut self.running {
@@ -849,11 +853,20 @@ impl App {
     }
 
     fn new_folder(&mut self) {
+        self.create("Making a folder", ops::new_folder);
+    }
+
+    fn new_file(&mut self) {
+        self.create("Making a file", ops::new_file);
+    }
+
+    /// Makes something new here and starts naming it.
+    fn create(&mut self, label: &str, make: fn(&Path) -> io::Result<PathBuf>) {
         if self.browser.loading() {
             return;
         }
         let dir = self.browser.dir.clone();
-        self.start("Making a folder".into(), false, move |_, _| match ops::new_folder(&dir) {
+        self.start(label.into(), false, move |_, _| match make(&dir) {
             Ok(path) => Done {
                 undo: Some(undo::Step::Added(vec![path.clone()])),
                 select: Some(path.clone()),
@@ -959,6 +972,7 @@ impl App {
             Keysym::F10 if shift => return self.key_menu(),
             Keysym::u if ctrl => return self.open_usage(),
             Keysym::n if ctrl && shift => return self.new_folder(),
+            Keysym::n if ctrl && alt => return self.new_file(),
             Keysym::a if ctrl => self.browser.select_all(),
             Keysym::z if ctrl && !repeat => return self.undo(),
             Keysym::Left if alt => return self.navigate(Browser::go_back),

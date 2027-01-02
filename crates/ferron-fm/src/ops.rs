@@ -92,6 +92,19 @@ pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
     unreachable!()
 }
 
+/// Makes an empty `New file`, numbered if that is taken.
+pub fn new_file(dir: &Path) -> io::Result<PathBuf> {
+    for n in 1.. {
+        let path = dir.join(numbered(OsStr::new("New file"), n, true));
+        match File::create_new(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 struct Job<'a> {
     cancel: &'a AtomicBool,
     copied: u64,

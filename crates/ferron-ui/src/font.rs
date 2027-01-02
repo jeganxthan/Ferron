@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::os::fd::AsRawFd;
 use std::process::Command;
+use std::sync::Mutex;
 
 use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
@@ -105,6 +107,14 @@ impl Fonts {
         if gid == 0 && face == Face::Mono {
             font = self.face(Face::Regular)?;
             gid = font.charmap().map(ch);
+        }
+        // Another script: borrow the character from a font that has it.
+        if gid == 0
+            && !ch.is_ascii()
+            && let Some(other) = fallback(ch)
+        {
+            font = other;
+            gid = other.charmap().map(ch);
         }
         // Fontconfig can select the same variable font file for both faces.
         let coords = if face == Face::Bold {
@@ -259,6 +269,65 @@ fn load_valid_font(pattern: &str) -> Option<FontRef<'static>> {
     FontRef::from_index(Box::leak(bytes.into_boxed_slice()), 0)
 }
 
+/// A system font holding `ch`. Asks fontconfig only if none found so far does.
+fn fallback(ch: char) -> Option<FontRef<'static>> {
+    static FOUND: Mutex<Vec<(String, FontRef<'static>)>> = Mutex::new(Vec::new());
+    static MISSING: Mutex<Vec<char>> = Mutex::new(Vec::new());
+    let mut found = FOUND.lock().ok()?;
+    if let Some((_, font)) = found.iter().find(|(_, f)| f.charmap().map(ch) != 0) {
+        return Some(*font);
+    }
+    let mut missing = MISSING.lock().ok()?;
+    if missing.contains(&ch) {
+        return None;
+    }
+    let font = (|| {
+        let pattern = format!("sans-serif:charset={:x}", u32::from(ch));
+        let out = Command::new("fc-match").args(["-f", "%{index}\n%{file}", &pattern]).output().ok()?;
+        let out = String::from_utf8(out.stdout).ok()?;
+        let (index, path) = out.split_once('\n')?;
+        if found.iter().any(|(p, _)| p == path) {
+            return None;
+        }
+        // The low bits pick the face in a collection.
+        let index = index.parse::<usize>().ok()? & 0xffff;
+        let font = FontRef::from_index(map(path)?, index)?;
+        // fontconfig always names some font, with or without the character.
+        (font.charmap().map(ch) != 0).then(|| (path.to_owned(), font))
+    })();
+    match font {
+        Some((path, font)) => {
+            found.push((path, font));
+            Some(font)
+        }
+        None => {
+            if missing.len() < 512 {
+                missing.push(ch);
+            }
+            None
+        }
+    }
+}
+
+/// Maps a font file for the life of the program: only the parts drawn are read,
+/// which matters for fonts of tens of megabytes.
+fn map(path: &str) -> Option<&'static [u8]> {
+    let file = std::fs::File::open(path).ok()?;
+    let length = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&n| n > 0)?;
+    // SAFETY: a private read-only mapping of an open file, never unmapped.
+    unsafe {
+        let start = libc::mmap(
+            std::ptr::null_mut(),
+            length,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        );
+        (start != libc::MAP_FAILED).then(|| std::slice::from_raw_parts(start.cast::<u8>(), length))
+    }
+}
+
 fn load_fc_font(pattern: &str) -> Option<Vec<u8>> {
     let out = Command::new("fc-match")
         .args(["-f", "%{file}", pattern])
@@ -277,6 +346,18 @@ fn load_fc_font(pattern: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_scripts_are_borrowed_from_a_font_that_has_them() {
+        // Only meaningful where such fonts are installed.
+        for ch in ['\u{4e2d}', '\u{0b95}', '\u{0915}'] {
+            if let Some(font) = fallback(ch) {
+                assert_ne!(font.charmap().map(ch), 0);
+            }
+        }
+        // Never a character, so no font has it.
+        assert!(fallback('\u{10ffff}').is_none());
+    }
 
     #[test]
     fn glyph_cache_stays_bounded_across_changing_titles() {

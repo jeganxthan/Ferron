@@ -1,14 +1,18 @@
 //! The right-click menu, drawn inside the window.
 
+use std::borrow::Cow;
+use std::path::PathBuf;
+
 use ferron_ui::font::Fonts;
 use ferron_ui::gfx::{Canvas, Rect};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
+use crate::apps::{self, Application};
 use crate::model::SortKey;
 use crate::paste::{Policy, Transfer};
 use crate::theme::Palette;
 use crate::view::{Hit, Hits};
-use crate::{App, Browser};
+use crate::{App, Browser, Message};
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -18,6 +22,10 @@ pub enum Action {
     Clash(Policy),
     Cancel,
     Open,
+    OpenWith,
+    /// The application at this place in the list.
+    Launch(usize),
+    NewFile,
     Cut,
     Copy,
     Paste,
@@ -33,7 +41,7 @@ pub enum Action {
 }
 
 struct Item {
-    label: &'static str,
+    label: Cow<'static, str>,
     keys: &'static str,
     action: Action,
     checked: bool,
@@ -48,6 +56,8 @@ pub struct Menu {
     pub hover: Option<usize>,
     /// For a question about a transfer: what it says, and the transfer.
     question: Option<(String, Transfer)>,
+    /// For "Open with": the file, and the applications' entries.
+    open_with: Option<(PathBuf, Vec<PathBuf>)>,
 }
 
 const WIDTH: i32 = 240;
@@ -55,7 +65,7 @@ const ITEM: i32 = 28;
 const GAP: i32 = 9;
 
 fn item(label: &'static str, keys: &'static str, action: Action) -> Item {
-    Item { label, keys, action, checked: false, gap: false }
+    Item { label: label.into(), keys, action, checked: false, gap: false }
 }
 
 fn group(mut first: Item) -> Item {
@@ -69,6 +79,9 @@ impl Menu {
         let mut items = Vec::new();
         if one {
             items.push(item("Open", "Enter", Action::Open));
+            if !folder {
+                items.push(item("Open with…", "", Action::OpenWith));
+            }
         }
         items.push(group(item("Cut", "Ctrl+X", Action::Cut)));
         items.push(item("Copy", "Ctrl+C", Action::Copy));
@@ -83,7 +96,8 @@ impl Menu {
             items.push(item("Calculate size", "Ctrl+Space", Action::FolderSize));
         }
         items.push(group(item("New folder", "Ctrl+Shift+N", Action::NewFolder)));
-        Self { at, items, hover: None, question: None }
+        items.push(item("New file", "Ctrl+Alt+N", Action::NewFile));
+        Self { at, items, hover: None, question: None, open_with: None }
     }
 
     /// For rows in the Trash.
@@ -93,7 +107,7 @@ impl Menu {
             items.push(item("Open", "Enter", Action::Open));
         }
         items.push(group(item("Copy", "Ctrl+C", Action::Copy)));
-        Self { at, items, hover: None, question: None }
+        Self { at, items, hover: None, question: None, open_with: None }
     }
 
     /// Asks what to do about names already taken.
@@ -109,11 +123,22 @@ impl Menu {
             group(item("Cancel", "Esc", Action::Cancel)),
         ];
         // Enter picks the choice that loses nothing.
-        Self { at, items, hover: Some(0), question: Some((title, transfer)) }
+        Self { at, items, hover: Some(0), question: Some((title, transfer)), open_with: None }
     }
 
+    /// Whether it acts on something of its own, not on the selection.
     pub fn is_question(&self) -> bool {
-        self.question.is_some()
+        self.question.is_some() || self.open_with.is_some()
+    }
+
+    fn for_apps(at: (i32, i32), file: PathBuf, apps: Vec<Application>) -> Self {
+        let (names, entries): (Vec<_>, Vec<_>) = apps.into_iter().map(|a| (a.name, a.entry)).unzip();
+        let items = names
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| Item { label: name.into(), ..item("", "", Action::Launch(i)) })
+            .collect();
+        Self { at, items, hover: Some(0), question: None, open_with: Some((file, entries)) }
     }
 
     /// For the empty part of the list.
@@ -121,6 +146,7 @@ impl Menu {
         let sort = |label, key| Item { checked: browser.sort.key == key, ..item(label, "", Action::Sort(key)) };
         let items = vec![
             item("New folder", "Ctrl+Shift+N", Action::NewFolder),
+            item("New file", "Ctrl+Alt+N", Action::NewFile),
             item("Paste", "Ctrl+V", Action::Paste),
             item("Select all", "Ctrl+A", Action::SelectAll),
             item("Undo", "Ctrl+Z", Action::Undo),
@@ -132,7 +158,7 @@ impl Menu {
             item("Disk usage", "Ctrl+U", Action::DiskUsage),
             item("Reload", "F5", Action::Reload),
         ];
-        Self { at, items, hover: None, question: None }
+        Self { at, items, hover: None, question: None, open_with: None }
     }
 
     /// Draws over what is there, moved as needed to stay inside the window.
@@ -164,7 +190,7 @@ impl Menu {
             if item.checked {
                 cv.fill_rounded_rect(Rect::new(x + s(12), top + s(11), s(6), s(6)), s(3) as f32, colors.folder);
             }
-            fonts.draw(cv, x + s(26), top + s(19), s(13) as u16, colors.text, item.label);
+            fonts.draw(cv, x + s(26), top + s(19), s(13) as u16, colors.text, &item.label);
             let width = fonts.measure(s(11) as u16, item.keys).0;
             fonts.draw(cv, x + s(WIDTH - 14) - width, top + s(19), s(11) as u16, colors.dim, item.keys);
             hits.push(row, Hit::MenuItem(index));
@@ -206,6 +232,29 @@ impl App {
         self.dirty = true;
     }
 
+    /// Looks up the applications for the selected file, off this thread.
+    fn open_with(&mut self, at: (i32, i32)) {
+        let Some(path) = self.browser.selected_path() else { return };
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let apps = apps::for_file(&path);
+            let _ = sender.send(Message::Apps(at, path, apps));
+        });
+    }
+
+    pub fn show_apps(&mut self, at: (i32, i32), file: PathBuf, apps: Vec<Application>) {
+        // Stale once the user has moved on.
+        if file.parent() != Some(self.browser.dir.as_path()) || self.menu.is_some() {
+            return;
+        }
+        if apps.is_empty() {
+            self.notice = Some(("No application is registered for this kind of file".into(), true));
+        } else {
+            self.menu = Some(Menu::for_apps(at, file, apps));
+        }
+        self.dirty = true;
+    }
+
     /// Puts the question about taken names in the middle of the window.
     pub fn ask_about_clash(&mut self, transfer: Transfer) {
         let (w, h) = (self.width as i32, self.height as i32);
@@ -232,6 +281,15 @@ impl App {
                 }
             }
             Action::Open => self.activate(),
+            Action::OpenWith => self.open_with(menu.at),
+            Action::Launch(index) => {
+                if let Some((file, entries)) = &menu.open_with
+                    && let Some(entry) = entries.get(index)
+                {
+                    apps::launch(entry, file);
+                }
+            }
+            Action::NewFile => self.new_file(),
             Action::Cut => self.take_clip(true),
             Action::Copy => self.take_clip(false),
             Action::Paste => self.paste(),

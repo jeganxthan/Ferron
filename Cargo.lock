@@ -1788,6 +1788,7 @@ name = "ferron-ui"
 version = "0.1.0"
 dependencies = [
  "ferron-themes",
+ "libc",
  "resvg 0.45.1",
  "swash",
 ]
