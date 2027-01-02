@@ -52,8 +52,8 @@ pub fn rename(from: &Path, new_name: &str) -> io::Result<PathBuf> {
 
 /// `gio` implements the freedesktop trash, including the ones on other drives.
 /// A failure is reported; the file is never deleted outright instead.
-pub fn trash(path: &Path) -> io::Result<()> {
-    let output = Command::new("gio").arg("trash").arg("--").arg(path).output()?;
+pub fn trash(paths: &[PathBuf]) -> io::Result<()> {
+    let output = Command::new("gio").arg("trash").arg("--").args(paths).output()?;
     if output.status.success() {
         return Ok(());
     }
@@ -108,6 +108,19 @@ fn numbered(name: &OsStr, n: u32, is_dir: bool) -> OsString {
         out.push(ext);
     }
     out
+}
+
+/// Makes `New folder`, numbered if that is taken.
+pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
+    for n in 1.. {
+        let path = dir.join(numbered(OsStr::new("New folder"), n, true));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 struct Job<'a> {
@@ -298,6 +311,13 @@ mod tests {
         let link = fs::symlink_metadata(d.path("src/link")).unwrap().len();
         let (total, complete) = folder_size(&d.path("src"), &AtomicBool::new(false), &mut |_| {});
         assert_eq!((total, complete), (3 + 4 + link, true));
+    }
+
+    #[test]
+    fn new_folders_are_numbered() {
+        let d = Dir::new(&std::env::temp_dir(), "newdir");
+        assert_eq!(new_folder(&d.path("dst")).unwrap(), d.path("dst/New folder"));
+        assert_eq!(new_folder(&d.path("dst")).unwrap(), d.path("dst/New folder (2)"));
     }
 
     #[test]

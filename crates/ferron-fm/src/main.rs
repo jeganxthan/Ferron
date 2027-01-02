@@ -1,5 +1,6 @@
 //! Ferron file manager: CPU-rendered, and it gives its frame buffers back when idle.
 
+mod clipboard;
 mod format;
 mod model;
 mod ops;
@@ -8,6 +9,7 @@ mod theme;
 mod usage;
 mod view;
 
+use std::path::Path;
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -63,7 +65,7 @@ const BTN_BACK: u32 = 0x116;
 enum Message {
     Loaded(u64, io::Result<Vec<Entry>>),
     Progress(u64),
-    Done(Result<Done, String>),
+    Done(Done),
     /// Bytes counted for a folder, and once finished whether all was readable.
     Size(PathBuf, u64, Option<bool>),
     /// Files and bytes a disk usage scan has counted.
@@ -74,8 +76,17 @@ enum Message {
 struct Done {
     /// The row to select afterwards.
     select: Option<PathBuf>,
-    /// A cut item has moved, so it cannot be pasted again.
-    moved: bool,
+    /// Cut items that have moved, so cannot be pasted again.
+    moved: Vec<PathBuf>,
+    /// A folder just made, to be named.
+    created: Option<PathBuf>,
+    error: Option<String>,
+}
+
+impl Done {
+    fn from(result: io::Result<()>) -> Self {
+        Self { select: None, moved: Vec::new(), created: None, error: result.err().map(|e| e.to_string()) }
+    }
 }
 
 /// The one file operation allowed to run at a time.
@@ -87,7 +98,7 @@ struct Running {
 }
 
 struct Clip {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     cut: bool,
 }
 
@@ -137,6 +148,8 @@ struct App {
     running: Option<Running>,
     notice: Option<(String, bool)>,
     rename: Option<(PathBuf, TextField)>,
+    /// A new folder to start naming once it is listed.
+    name_next: Option<PathBuf>,
     clip: Option<Clip>,
     colors: Palette,
 
@@ -319,15 +332,24 @@ impl App {
             view::Hit::Up => self.navigate(Browser::go_parent),
             view::Hit::Folder(dir) => self.navigate(|b| b.open_dir(dir)),
             view::Hit::Size(row) => {
-                self.browser.selected = row;
+                self.browser.select(row);
                 self.last_click = None;
                 self.calculate_size(row);
+            }
+            view::Hit::Row(row) if self.modifiers.ctrl || self.modifiers.shift => {
+                if self.modifiers.ctrl {
+                    self.browser.toggle_mark(row);
+                } else {
+                    self.browser.extend_to(row);
+                }
+                self.last_click = None;
+                self.dirty = true;
             }
             view::Hit::Row(row) if row < self.browser.len() => {
                 let double = self
                     .last_click
                     .is_some_and(|(r, t)| r == row && time.wrapping_sub(t) <= DOUBLE_CLICK_MS);
-                self.browser.selected = row;
+                self.browser.select(row);
                 self.last_click = Some((row, time));
                 self.dirty = true;
                 if double {
@@ -357,6 +379,13 @@ impl App {
                     self.window.set_title(self.browser.dir.display().to_string());
                 }
                 self.changed();
+                if self.name_next.is_some() && self.name_next == self.browser.selected_path() {
+                    self.name_next = None;
+                    self.start_rename();
+                    if let Some((_, field)) = &mut self.rename {
+                        field.whole = true;
+                    }
+                }
             }
             Message::Progress(bytes) => {
                 if let Some(running) = &mut self.running {
@@ -404,7 +433,7 @@ impl App {
         &mut self,
         label: String,
         inhibit: bool,
-        work: impl FnOnce(&AtomicBool, &mut dyn FnMut(u64)) -> io::Result<Done> + Send + 'static,
+        work: impl FnOnce(&AtomicBool, &mut dyn FnMut(u64)) -> Done + Send + 'static,
     ) {
         if self.running.is_some() {
             return;
@@ -424,28 +453,37 @@ impl App {
                     let _ = sender.send(Message::Progress(bytes));
                 }
             };
-            let result = work(&cancel, &mut progress).map_err(|e| e.to_string());
-            let _ = sender.send(Message::Done(result));
+            let done = work(&cancel, &mut progress);
+            let _ = sender.send(Message::Done(done));
         });
     }
 
-    fn finished(&mut self, result: Result<Done, String>) {
+    fn finished(&mut self, done: Done) {
         if let Some(mut child) = self.running.take().and_then(|r| r.inhibitor) {
             drop(child.stdin.take());
             let _ = child.wait();
         }
-        let select = match result {
-            Ok(done) => {
-                if done.moved {
-                    self.clip = None;
+        if let Some(clip) = &mut self.clip {
+            clip.paths.retain(|p| !done.moved.contains(p));
+            if clip.paths.is_empty() {
+                self.clip = None;
+                // Their old paths would fail if pasted again.
+                if !done.moved.is_empty() {
+                    std::thread::spawn(clipboard::clear);
                 }
-                done.select.filter(|p| p.parent() == Some(self.browser.dir.as_path()))
             }
-            Err(e) => {
-                self.notice = Some((e, true));
-                None
-            }
-        };
+        }
+        if let Some(error) = done.error {
+            self.notice = Some((error, true));
+        }
+        let dir = self.browser.dir.clone();
+        let here = |p: &PathBuf| p.parent() == Some(dir.as_path());
+        self.name_next = done.created.filter(here);
+        if self.name_next.is_some() {
+            // A filter would hide the new folder.
+            self.browser.clear_query();
+        }
+        let select = done.select.filter(here);
         self.stop_sizing();
         self.sizes.clear();
         self.browser.reload(select.and_then(|p| p.file_name().map(ToOwned::to_owned)));
@@ -472,39 +510,77 @@ impl App {
     }
 
     fn take_clip(&mut self, cut: bool) {
-        let Some(path) = self.browser.selected_path() else { return };
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let paths = self.browser.selection();
+        if paths.is_empty() {
+            return;
+        }
         let verb = if cut { "move" } else { "copy" };
-        self.notice = Some((format!("Ctrl+V to {verb} {name}"), false));
-        self.clip = Some(Clip { path, cut });
+        self.notice = Some((format!("Ctrl+V to {verb} {}", describe(&paths)), false));
+        let shared = paths.clone();
+        // If this fails, pasting within this window still works.
+        std::thread::spawn(move || clipboard::write(&shared));
+        self.clip = Some(Clip { paths, cut });
         self.dirty = true;
     }
 
     fn paste(&mut self) {
-        let Some(clip) = &self.clip else { return };
         if self.browser.loading() {
             return;
         }
-        let (from, moving) = (clip.path.clone(), clip.cut);
+        let own = self.clip.as_ref().map(|c| (c.paths.clone(), c.cut));
         let into = self.browser.dir.clone();
-        let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let label = format!("{} {name}", if moving { "Moving" } else { "Copying" });
-        self.start(label, true, move |cancel, progress| {
-            let to = ops::transfer(&from, &into, moving, cancel, progress)?;
-            Ok(Done { select: Some(to), moved: moving })
+        self.start("Pasting".into(), true, move |cancel, progress| {
+            let (paths, moving) = match clipboard::read() {
+                Ok(clipboard::Content::Files(paths)) => {
+                    // The clipboard does not say whether they were cut.
+                    let cut = own.is_some_and(|(mine, cut)| cut && mine == paths);
+                    (paths, cut)
+                }
+                Ok(clipboard::Content::Image(mime)) => {
+                    return match clipboard::save_image(&into, &mime) {
+                        Ok(path) => Done { select: Some(path), ..Done::from(Ok(())) },
+                        Err(e) => Done::from(Err(e)),
+                    };
+                }
+                Ok(clipboard::Content::Nothing) => {
+                    return Done::from(Err(io::Error::other("No files or image to paste")));
+                }
+                // Without `wl-paste`, only what was copied here.
+                Err(e) => match own {
+                    Some(own) => own,
+                    None => return Done::from(Err(e)),
+                },
+            };
+            paste_files(&paths, &into, moving, cancel, progress)
         });
     }
 
     fn trash(&mut self) {
-        let Some(path) = self.browser.selected_path() else { return };
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.start(format!("Trashing {name}"), false, move |_, _| {
-            ops::trash(&path)?;
-            Ok(Done { select: None, moved: false })
+        let paths = self.browser.selection();
+        if paths.is_empty() {
+            return;
+        }
+        let label = format!("Trashing {}", describe(&paths));
+        self.start(label, false, move |_, _| Done::from(ops::trash(&paths)));
+    }
+
+    fn new_folder(&mut self) {
+        if self.browser.loading() {
+            return;
+        }
+        let dir = self.browser.dir.clone();
+        self.start("Making a folder".into(), false, move |_, _| match ops::new_folder(&dir) {
+            Ok(path) => Done { select: Some(path.clone()), created: Some(path), ..Done::from(Ok(())) },
+            Err(e) => Done::from(Err(e)),
         });
     }
 
     fn start_rename(&mut self) {
+        if self.browser.marked().is_some_and(|n| n > 1) {
+            self.notice = Some(("Rename works on one item at a time".into(), true));
+            self.dirty = true;
+            return;
+        }
         let Some(path) = self.browser.selected_path() else { return };
         let Some(entry) = self.browser.row(self.browser.selected) else { return };
         if self.running.is_none() {
@@ -521,9 +597,9 @@ impl App {
         if path.file_name().is_some_and(|n| n.to_string_lossy() == field.text) {
             return;
         }
-        self.start("Renaming".into(), false, move |_, _| {
-            let to = ops::rename(&path, &field.text)?;
-            Ok(Done { select: Some(to), moved: false })
+        self.start("Renaming".into(), false, move |_, _| match ops::rename(&path, &field.text) {
+            Ok(to) => Done { select: Some(to), ..Done::from(Ok(())) },
+            Err(e) => Done::from(Err(e)),
         });
     }
 
@@ -563,6 +639,7 @@ impl App {
             return self.rename_key(event, repeat);
         }
         let page = self.rows_on_screen().max(1) as isize;
+        let shift = self.modifiers.shift;
         // Shortcuts must work with Caps Lock or Shift held.
         let sym = match event.keysym.raw() {
             upper @ 0x41..=0x5a => Keysym::new(upper + 0x20),
@@ -573,6 +650,8 @@ impl App {
         }
         match sym {
             Keysym::u if ctrl => return self.open_usage(),
+            Keysym::n if ctrl && shift => return self.new_folder(),
+            Keysym::a if ctrl => self.browser.select_all(),
             Keysym::Left if alt => return self.navigate(Browser::go_back),
             Keysym::Right if alt => return self.navigate(Browser::go_forward),
             Keysym::Up if alt => return self.navigate(Browser::go_parent),
@@ -595,8 +674,13 @@ impl App {
                 }
                 self.notice = None;
                 self.stop_sizing();
+                self.browser.clear_marks();
             }
-            Keysym::Escape => self.browser.clear_query(),
+            Keysym::Escape => {
+                if !self.browser.clear_marks() {
+                    self.browser.clear_query();
+                }
+            }
             Keysym::BackSpace if ctrl => self.browser.clear_query(),
             // A held Backspace stops at an empty filter rather than going back.
             Keysym::BackSpace if self.browser.query.is_empty() => {
@@ -606,12 +690,21 @@ impl App {
                 return;
             }
             Keysym::BackSpace => self.browser.pop_query(),
-            Keysym::Up => self.browser.move_selection(-1),
-            Keysym::Down => self.browser.move_selection(1),
-            Keysym::Page_Up => self.browser.move_selection(-page),
-            Keysym::Page_Down => self.browser.move_selection(page),
-            Keysym::Home => self.browser.move_selection(isize::MIN),
-            Keysym::End => self.browser.move_selection(isize::MAX),
+            Keysym::Up | Keysym::Down | Keysym::Page_Up | Keysym::Page_Down | Keysym::Home | Keysym::End => {
+                let by = match sym {
+                    Keysym::Up => -1,
+                    Keysym::Down => 1,
+                    Keysym::Page_Up => -page,
+                    Keysym::Page_Down => page,
+                    Keysym::Home => isize::MIN,
+                    _ => isize::MAX,
+                };
+                if shift {
+                    self.browser.extend_to(self.browser.selected.saturating_add_signed(by));
+                } else {
+                    self.browser.move_selection(by);
+                }
+            }
             _ => {
                 let Some(text) = event.utf8.as_deref() else { return };
                 if ctrl || alt || text.chars().all(char::is_control) {
@@ -731,6 +824,52 @@ impl App {
         self.pool = None;
         // SAFETY: only returns free heap pages to the kernel.
         unsafe { libc::malloc_trim(0) };
+    }
+}
+
+fn paste_files(
+    paths: &[PathBuf],
+    into: &Path,
+    moving: bool,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Done {
+    let mut done = Done::from(Ok(()));
+    let mut before = 0;
+    for (i, from) in paths.iter().enumerate() {
+        let mut item = 0;
+        let result = if cancel.load(Ordering::Relaxed) {
+            Err(io::Error::other("Cancelled"))
+        } else {
+            ops::transfer(from, into, moving, cancel, &mut |bytes| {
+                item = bytes;
+                progress(before + bytes);
+            })
+        };
+        before += item;
+        match result {
+            Ok(to) => {
+                done.select = Some(to);
+                if moving {
+                    done.moved.push(from.clone());
+                }
+            }
+            // Stop at the first failure and say how far it got.
+            Err(e) => {
+                let name = describe(std::slice::from_ref(from));
+                done.error = Some(format!("{name}: {e} ({i} of {} done)", paths.len()));
+                break;
+            }
+        }
+    }
+    done
+}
+
+/// `notes.txt`, or `3 items`.
+fn describe(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        _ => format!("{} items", paths.len()),
     }
 }
 
@@ -1002,7 +1141,13 @@ delegate_registry!(App);
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     let start = std::env::args_os().nth(1).map_or_else(|| home.clone(), PathBuf::from);
-    let start = std::fs::canonicalize(&start).unwrap_or(start);
+    let mut start = std::fs::canonicalize(&start).unwrap_or(start);
+    // Given a file, show it in its folder.
+    let mut select = None;
+    if start.is_file() {
+        select = start.file_name().map(ToOwned::to_owned);
+        start.pop();
+    }
 
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init(&conn)?;
@@ -1021,7 +1166,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
 
-    let browser = Browser::new(start);
+    let mut browser = Browser::new(start);
+    if select.is_some() {
+        browser.reload(select);
+    }
     let window = shell.create_window(
         compositor.create_surface(&qh),
         WindowDecorations::RequestServer,
@@ -1062,6 +1210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         closing: false,
         notice: None,
         rename: None,
+        name_next: None,
         clip: None,
         colors: Palette::load(),
         places: places::load(&home),

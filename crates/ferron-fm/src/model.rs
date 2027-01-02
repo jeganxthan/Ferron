@@ -1,5 +1,6 @@
 //! What the window shows, with no Wayland or drawing in it.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -85,6 +86,10 @@ pub struct Browser {
     back: Vec<Place>,
     forward: Vec<Place>,
     pending: Option<Pending>,
+    /// Several chosen rows. `None` means just the row under the cursor.
+    marked: Option<HashSet<OsString>>,
+    /// Where a Shift range starts; only meaningful while rows are marked.
+    anchor: usize,
     request: Option<Request>,
     last_id: u64,
 }
@@ -102,6 +107,8 @@ impl Browser {
             back: Vec::new(),
             forward: Vec::new(),
             pending: None,
+            marked: None,
+            anchor: 0,
             request: None,
             last_id: 0,
         };
@@ -265,8 +272,71 @@ impl Browser {
     }
 
     pub fn move_selection(&mut self, by: isize) {
-        let last = self.visible.len().saturating_sub(1);
-        self.selected = self.selected.saturating_add_signed(by).min(last);
+        self.select(self.selected.saturating_add_signed(by));
+    }
+
+    /// Puts the cursor on `row` and chooses only that.
+    pub fn select(&mut self, row: usize) {
+        self.marked = None;
+        self.selected = row.min(self.visible.len().saturating_sub(1));
+    }
+
+    pub fn is_selected(&self, index: usize) -> bool {
+        match &self.marked {
+            Some(marked) => self.row(index).is_some_and(|e| marked.contains(&e.name)),
+            None => index == self.selected,
+        }
+    }
+
+    /// How many rows are marked, if any have been.
+    pub fn marked(&self) -> Option<usize> {
+        self.marked.as_ref().map(HashSet::len)
+    }
+
+    /// Every chosen path, in the order shown. Nothing while loading.
+    pub fn selection(&self) -> Vec<PathBuf> {
+        if self.loading() {
+            return Vec::new();
+        }
+        (0..self.len())
+            .filter(|&i| self.is_selected(i))
+            .filter_map(|i| self.row(i).map(|e| self.dir.join(&e.name)))
+            .collect()
+    }
+
+    /// Shift: marks from where the range started to `row`.
+    pub fn extend_to(&mut self, row: usize) {
+        if self.visible.is_empty() {
+            return;
+        }
+        if self.marked.is_none() {
+            self.anchor = self.selected;
+        }
+        self.selected = row.min(self.visible.len() - 1);
+        let (from, to) = (self.anchor.min(self.selected), self.anchor.max(self.selected));
+        self.marked = Some((from..=to).filter_map(|i| self.row(i).map(|e| e.name.clone())).collect());
+    }
+
+    /// Ctrl+click: adds or removes one row.
+    pub fn toggle_mark(&mut self, row: usize) {
+        let Some(name) = self.row(row).map(|e| e.name.clone()) else { return };
+        let current = self.selected_name();
+        let marked = self.marked.get_or_insert_with(|| current.into_iter().collect());
+        if !marked.remove(&name) {
+            marked.insert(name);
+        }
+        self.selected = row;
+        self.anchor = row;
+    }
+
+    pub fn select_all(&mut self) {
+        self.marked = Some(self.visible.iter().map(|&i| self.entries[i].name.clone()).collect());
+        self.anchor = 0;
+    }
+
+    /// Returns false if nothing was marked.
+    pub fn clear_marks(&mut self) -> bool {
+        self.marked.take().is_some()
     }
 
     fn refilter(&mut self) {
@@ -284,6 +354,8 @@ impl Browser {
         found.sort_by_key(|&(r, _)| r);
         self.visible = found.into_iter().map(|(_, i)| i).collect();
         self.selected = 0;
+        // Nothing stays chosen where it cannot be seen.
+        self.marked = None;
     }
 }
 
@@ -291,12 +363,14 @@ impl Browser {
 pub struct TextField {
     pub text: String,
     pub caret: usize,
+    /// The whole text is selected: typing replaces it.
+    pub whole: bool,
 }
 
 impl TextField {
     pub fn for_name(name: &str, is_dir: bool) -> Self {
         let dot = name.rfind('.').filter(|&i| i > 0 && !is_dir);
-        Self { text: name.to_owned(), caret: dot.unwrap_or(name.len()) }
+        Self { text: name.to_owned(), caret: dot.unwrap_or(name.len()), whole: false }
     }
 
     fn before(&self) -> usize {
@@ -307,7 +381,19 @@ impl TextField {
         self.text[self.caret..].chars().next().map_or(0, char::len_utf8)
     }
 
+    fn erase_if_whole(&mut self) -> bool {
+        let whole = std::mem::take(&mut self.whole);
+        if whole {
+            self.text.clear();
+            self.caret = 0;
+        }
+        whole
+    }
+
     pub fn insert(&mut self, text: &str) {
+        if text.chars().any(|c| !c.is_control()) {
+            self.erase_if_whole();
+        }
         for c in text.chars().filter(|c| !c.is_control()) {
             self.text.insert(self.caret, c);
             self.caret += c.len_utf8();
@@ -315,31 +401,35 @@ impl TextField {
     }
 
     pub fn backspace(&mut self) {
-        if self.caret > 0 {
+        if !self.erase_if_whole() && self.caret > 0 {
             self.caret -= self.before();
             self.text.remove(self.caret);
         }
     }
 
     pub fn delete(&mut self) {
-        if self.caret < self.text.len() {
+        if !self.erase_if_whole() && self.caret < self.text.len() {
             self.text.remove(self.caret);
         }
     }
 
     pub fn left(&mut self) {
+        self.whole = false;
         self.caret -= self.before();
     }
 
     pub fn right(&mut self) {
+        self.whole = false;
         self.caret += self.after();
     }
 
     pub fn home(&mut self) {
+        self.whole = false;
         self.caret = 0;
     }
 
     pub fn end(&mut self) {
+        self.whole = false;
         self.caret = self.text.len();
     }
 }
@@ -493,6 +583,37 @@ mod tests {
         assert!(!b.loaded(old.id, read_entries(&old.dir)));
         settle(&mut b);
         assert_eq!((b.dir.clone(), names(&b)), (tree.0.join("src"), vec!["main.rs"]));
+    }
+
+    #[test]
+    fn shift_ctrl_and_filtering_change_what_is_selected() {
+        let tree = Tree::new("marks");
+        let mut b = open(&tree.0);
+        let chosen = |b: &Browser| (0..b.len()).filter(|&i| b.is_selected(i)).collect::<Vec<_>>();
+        b.extend_to(2);
+        assert_eq!(chosen(&b), [0, 1, 2]);
+        b.extend_to(1);
+        assert_eq!(chosen(&b), [0, 1]);
+        b.toggle_mark(3);
+        assert_eq!(chosen(&b), [0, 1, 3]);
+        b.toggle_mark(3);
+        b.toggle_mark(0);
+        b.toggle_mark(1);
+        assert_eq!((chosen(&b), b.selection().len()), (vec![], 0));
+        b.move_selection(1);
+        assert_eq!(chosen(&b), [2]);
+        b.select_all();
+        assert_eq!(b.selection().len(), 4);
+        b.push_query("m");
+        assert_eq!((b.marked(), b.selection().len()), (None, 1));
+    }
+
+    #[test]
+    fn typing_replaces_a_wholly_selected_name() {
+        let mut f = TextField::for_name("New folder", true);
+        f.whole = true;
+        f.insert("ab");
+        assert_eq!(f.text, "ab");
     }
 
     #[test]

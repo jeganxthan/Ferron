@@ -366,8 +366,10 @@ pub fn draw(
         }
         let Some(entry) = b.row(index) else { break };
         let row = Rect::new(side + s(6), y + s(1), list - s(12), s(ROW - 2));
-        if index == b.selected {
+        if b.is_selected(index) {
             cv.fill_rounded_rect(row, s(6) as f32, colors.selected);
+        } else if index == b.selected {
+            cv.stroke_rounded_rect(row, s(6) as f32, s(1) as f32, colors.selected);
         }
         hits.0.push((row, Hit::Row(index)));
         icon(cv, side + s(PAD), y, scale, entry, colors);
@@ -376,6 +378,10 @@ pub fn draw(
         match over.rename.filter(|_| index == b.selected) {
             Some(field) => {
                 cv.fill_rect(Rect::new(x - s(4), y + s(3), w - x - s(8), s(ROW - 6)), colors.field);
+                if field.whole {
+                    let width = fonts.measure(px, &field.text).0;
+                    cv.fill_rect(Rect::new(x, y + s(6), width, s(18)), colors.selected);
+                }
                 fonts.draw(cv, x, baseline, px, colors.text, &field.text);
                 let caret = x + fonts.measure(px, &field.text[..field.caret]).0;
                 cv.fill_rect(Rect::new(caret, y + s(7), s(1), s(16)), colors.text);
@@ -434,7 +440,8 @@ pub fn draw(
             (false, 1) => "match",
             (false, _) => "matches",
         };
-        (colors.dim, format!("{count} {noun}"))
+        let chosen = b.marked().map_or_else(String::new, |n| format!("  ·  {n} selected"));
+        (colors.dim, format!("{count} {noun}{chosen}"))
     };
     let status = fit(fonts, small, &status, w - s(2 * PAD));
     fonts.draw(cv, s(PAD), h - s(10), small, color, &status);
