@@ -6,7 +6,7 @@ mod dock;
 mod dock_settings;
 mod mirror;
 mod island;
-pub use island::{speak as speak_answer, toggle as toggle_island};
+pub use island::{code_sessions, speak as speak_answer, toggle as toggle_island};
 mod osd;
 mod theme_watch;
 mod wallpaper;
@@ -1320,6 +1320,7 @@ pub fn run(
     let (ai_tx, ai_rx) = channel::channel();
     let (reply_tx, reply_rx) = channel::channel();
     let (voice_tx, voice_rx) = channel::channel();
+    let (code_tx, code_rx) = channel::channel();
     let (widgets_tx, widgets_rx) = channel::channel();
     let (extension_tx, extension_rx) = channel::channel();
     let (files_tx, files_rx) = channel::channel();
@@ -1372,7 +1373,7 @@ pub fn run(
         popup: None,
         osd: None,
         island: None,
-        island_ai: island::Ai::start(reply_tx, voice_tx),
+        island_ai: island::Ai::start(reply_tx, voice_tx, code_tx),
         next_id: 1,
         fonts: Fonts::new(),
         svgs: SvgCache::default(),
@@ -1418,6 +1419,7 @@ pub fn run(
     let loop_handle = event_loop.handle();
     osd::install(loop_handle.clone());
     island::install(&loop_handle, reply_rx, voice_rx);
+    island::code::install(&loop_handle, code_rx);
     loop_handle
         .insert_source(files_rx, |event, _, app| {
             if let ChannelEvent::Msg(entries) = event {

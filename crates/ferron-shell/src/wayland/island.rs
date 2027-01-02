@@ -18,6 +18,10 @@ pub(super) mod voice;
 mod history;
 #[path = "island_answer.rs"]
 mod answer;
+#[path = "island_sessions.rs"]
+pub(super) mod sessions;
+#[path = "island_code.rs"]
+pub(super) mod code;
 
 const WIDTH: i32 = 560;
 const HEIGHT: i32 = 470;
@@ -34,7 +38,10 @@ const IDLE: Duration = Duration::from_millis(900);
 const BUTTON: f32 = 16.;
 /// Left of the other buttons.
 const HISTORY: f32 = 114.;
-const INPUT_RIGHT: f32 = HISTORY + BUTTON + 10.;
+/// Opens Claude Code.
+const CODE: f32 = 154.;
+const INPUT_RIGHT: f32 = CODE + BUTTON + 10.;
+const CODE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7.5l5 4.5-5 4.5M12.5 17.5H19"/></svg>"#;
 const HISTORY_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8.2 8.2 0 1 0 2.6-6L4 8.3M4 3.8v4.5h4.5M12 7.6V12l3 1.9"/></svg>"#;
 const MIC_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5v3"/></svg>"#;
 const MIC_OFF_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 9.5V6a3.5 3.5 0 0 0-6.8-1.1M8.5 8.5V11a3.5 3.5 0 0 0 5.6 2.8M5 11.5a7 7 0 0 0 11.3 5.5M19 11.5a7 7 0 0 1-.6 2.8M12 18.5v3M3.5 3.5l17 17"/></svg>"#;
@@ -56,6 +63,11 @@ pub fn toggle() -> std::io::Result<()> {
 /// Reads the newest answer aloud, or stops the voice.
 pub fn speak() -> std::io::Result<()> {
     request(b"speak")
+}
+
+/// Opens or closes the Claude Code sessions.
+pub fn code_sessions() -> std::io::Result<()> {
+    request(b"code")
 }
 
 fn request(message: &[u8]) -> std::io::Result<()> {
@@ -182,7 +194,7 @@ fn is_paste(key: Keysym, m: &Modifiers) -> bool {
 }
 
 /// Reads the text in the clipboard. `None` if it has none.
-fn clipboard_text() -> std::sync::mpsc::Receiver<Option<String>> {
+fn clipboard_text(limit: usize) -> std::sync::mpsc::Receiver<Option<String>> {
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let text = (|| {
@@ -195,7 +207,7 @@ fn clipboard_text() -> std::sync::mpsc::Receiver<Option<String>> {
                 .ok()?;
             let mut bytes = Vec::new();
             // More than this does not fit anyway.
-            let read = std::io::Read::read_to_end(&mut std::io::Read::take(child.stdout.take()?, 4 * MAX_INPUT as u64), &mut bytes);
+            let read = std::io::Read::read_to_end(&mut std::io::Read::take(child.stdout.take()?, limit as u64), &mut bytes);
             let _ = child.kill();
             let _ = child.wait();
             read.ok()?;
@@ -225,6 +237,7 @@ pub(super) struct Ai {
     speak_next: bool,
     history: History,
     voice: Voice,
+    code: code::Code,
 }
 
 enum Ask {
@@ -275,7 +288,7 @@ impl Drop for Engine {
 }
 
 impl Ai {
-    pub fn start(replies: Sender<Reply>, events: Sender<(u64, Event)>) -> Self {
+    pub fn start(replies: Sender<Reply>, events: Sender<(u64, Event)>, sessions: Sender<sessions::Message>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Ask>();
         thread::Builder::new()
             .name("ferron-island".into())
@@ -332,6 +345,7 @@ impl Ai {
             speak_next: false,
             history: History::default(),
             voice: Voice::new(events),
+            code: code::Code::new(sessions),
         }
     }
 }
@@ -374,7 +388,11 @@ pub(super) fn install(
                     // Load the voice now, so the shortcut starts it at once.
                     ai.voice.prepare(id, &reply);
                 }
-                if let Some(island) = app.island.as_mut() {
+                if let Some(island) = app.island.as_mut().filter(|i| i.page == Page::Code) {
+                    // The answer waits on its own page.
+                    island.compact_drawn = false;
+                    island.question.clear();
+                } else if let Some(island) = app.island.as_mut() {
                     island.page = Page::Answer;
                     island.compact_drawn = false;
                     island.question.clear();
@@ -403,6 +421,7 @@ pub(super) fn install(
             let request = match &buf[..n] {
                 b"toggle" => Request::Toggle,
                 b"speak" => Request::Speak,
+                b"code" => Request::Code,
                 b"confirm-shutdown" => Request::Power(Power::Shutdown),
                 b"confirm-reboot" => Request::Power(Power::Reboot),
                 _ => continue,
@@ -427,6 +446,8 @@ pub(super) fn install(
                     }
                 } else if request == Request::Speak {
                     app.toggle_voice();
+                } else if request == Request::Code {
+                    app.toggle_code();
                 } else {
                     app.toggle_island(None);
                 }
@@ -436,7 +457,7 @@ pub(super) fn install(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Request { Toggle, Speak, Power(Power) }
+enum Request { Toggle, Speak, Code, Power(Power) }
 
 /// Why the island appears.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -517,6 +538,7 @@ pub(super) struct Island {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Button {
+    Code,
     History,
     Mic,
     Volume,
@@ -524,7 +546,7 @@ enum Button {
 
 fn button_at(x: f64, y: f64) -> Option<Button> {
     let right = (WIDTH as f32 + OPEN_WIDTH) / 2.;
-    [(Button::History, HISTORY), (Button::Mic, MIC), (Button::Volume, VOLUME)].into_iter().find_map(|(button, offset)| {
+    [(Button::Code, CODE), (Button::History, HISTORY), (Button::Mic, MIC), (Button::Volume, VOLUME)].into_iter().find_map(|(button, offset)| {
         let (dx, dy) = (x as f32 - (right - offset), y as f32 - INPUT_HEIGHT / 2.);
         (dx.abs() <= 20. && dy.abs() <= 20.).then_some(button)
     })
@@ -542,7 +564,7 @@ struct View {
     level: f32,
     mic: f32,
     sound: f32,
-    hover: [f32; 3],
+    hover: [f32; 4],
     scroll: f32,
 }
 
@@ -559,7 +581,7 @@ impl View {
             level: 0.,
             mic: 0.,
             sound: 0.,
-            hover: [0.; 3],
+            hover: [0.; 4],
             scroll: 0.,
         }
     }
@@ -577,13 +599,17 @@ impl Drop for Island {
 }
 
 impl Island {
-    fn target(&self, history: &History) -> (f32, f32) {
+    fn target(&self, history: &History, code: &code::Code) -> (f32, f32) {
         if self.closing {
             return self.rest;
         }
         if self.power.is_some() { return (OPEN_WIDTH, 132.); }
         let answer = self.wrapped.as_ref().map_or(0., answer::Layout::view);
-        let content = if self.page == Page::List { history.view() } else { answer };
+        let content = match self.page {
+            Page::List => history.view(),
+            Page::Code => code.view(),
+            _ => answer,
+        };
         (OPEN_WIDTH, self.page.top() + content)
     }
 
@@ -597,6 +623,10 @@ impl Island {
         self.copied = None;
     }
 
+    fn set_input(&mut self, text: String) {
+        self.input = Input { cursor: text.len(), text, ..Input::default() };
+    }
+
     fn focus(&mut self, on: bool) {
         self.focused = on;
         self.held = None;
@@ -608,12 +638,16 @@ impl Island {
         self.layer.commit();
     }
 
-    fn scroll(&mut self, distance: f32, history: &History) {
+    fn scroll(&mut self, distance: f32, history: &History, code: &mut code::Code) {
         let hidden = match self.page {
+            Page::Code => code.hidden(),
             Page::List => history.hidden(),
             _ => self.wrapped.as_ref().map_or(0., answer::Layout::hidden),
         };
         self.scroll = (self.scroll + distance).clamp(0., hidden);
+        if self.page == Page::Code && let Some(session) = code.sessions.current_mut() {
+            session.stick = self.scroll >= hidden - 2.;
+        }
     }
 
     fn edit(&mut self, event: &KeyEvent) {
@@ -744,7 +778,12 @@ impl ShellApp {
             self.close_popup();
         }
         if let Some(island) = self.island.as_mut() {
-            if island.closing && !power && island.page != Page::Answer {
+            let news = self.island_ai.code.sessions.notice().is_some_and(|n| n != sessions::Notice::Working);
+            if island.closing && !power && island.page == Page::Code && !news {
+                // Claude Code goes on behind its own button and shortcut.
+                let answer = self.island_ai.history.latest.as_ref().filter(|_| !self.island_ai.busy).map(|e| e.answer.clone());
+                island.show(Page::Answer, answer.unwrap_or_default());
+            } else if island.closing && !power && !matches!(island.page, Page::Answer | Page::Code) {
                 let answer = self.island_ai.history.latest.as_ref().map(|e| e.answer.clone());
                 island.show(Page::Answer, answer.unwrap_or_default());
             }
@@ -821,6 +860,9 @@ impl ShellApp {
 
     /// Returns whether the island used the key.
     pub(super) fn island_key(&mut self, event: &KeyEvent) -> bool {
+        if self.island.as_ref().is_some_and(|i| i.focused && i.power.is_none()) && self.code_key(event) {
+            return true;
+        }
         let Some(island) = self.island.as_mut().filter(|i| i.focused) else {
             return false;
         };
@@ -828,13 +870,14 @@ impl ShellApp {
             Keysym::Escape => self.close_island(),
             _ if island.power.is_some() => return true,
             Keysym::Return | Keysym::KP_Enter => self.submit_island(false),
-            Keysym::Up => island.scroll(-SCROLL, &self.island_ai.history),
-            Keysym::Down => island.scroll(SCROLL, &self.island_ai.history),
-            Keysym::Page_Up => island.scroll(40. - answer::MAX_VIEW, &self.island_ai.history),
-            Keysym::Page_Down => island.scroll(answer::MAX_VIEW - 40., &self.island_ai.history),
+            Keysym::Up => island.scroll(-SCROLL, &self.island_ai.history, &mut self.island_ai.code),
+            Keysym::Down => island.scroll(SCROLL, &self.island_ai.history, &mut self.island_ai.code),
+            Keysym::Page_Up => island.scroll(40. - answer::MAX_VIEW, &self.island_ai.history, &mut self.island_ai.code),
+            Keysym::Page_Down => island.scroll(answer::MAX_VIEW - 40., &self.island_ai.history, &mut self.island_ai.code),
             key if is_paste(key, &island.modifiers) => {
                 island.held = None;
-                island.pasting = Some(clipboard_text());
+                let limit = if island.page == Page::Code { 200_000 } else { 4 * MAX_INPUT };
+                island.pasting = Some(clipboard_text(limit));
             }
             _ => {
                 let dictating = island.input.heard.is_some();
@@ -873,6 +916,9 @@ impl ShellApp {
     /// `command` marks text that needed no model, which keeps it out of the history.
     fn submit_island(&mut self, command: bool) {
         let Some(island) = self.island.as_mut() else { return };
+        if island.page == Page::Code && island.power.is_none() {
+            return self.submit_code();
+        }
         let text = island.input.text.trim().to_owned();
         if self.island_ai.busy || island.power.is_some() {
             return;
@@ -886,6 +932,10 @@ impl ShellApp {
         if matches!(text.to_ascii_lowercase().as_str(), "exit" | "quit") {
             self.close_island();
             return;
+        }
+        if let Some(folder) = sessions::requested(&text) {
+            self.island_ai.voice.stop_listening();
+            return self.show_code(&folder);
         }
         // The island keeps the keyboard, so the next question can be typed right away.
         island.input = Input::default();
@@ -912,9 +962,14 @@ impl ShellApp {
             return false;
         };
         if island.closing {
-            if (self.island_ai.busy || island.unread || self.island_ai.voice.speaking())
-                && matches!(event.kind, PointerEventKind::Press { button: BTN_LEFT, .. }) {
+            let code = self.island_ai.code.sessions.notice().is_some();
+            let own = self.island_ai.busy || island.unread || self.island_ai.voice.speaking();
+            if (own || code) && matches!(event.kind, PointerEventKind::Press { button: BTN_LEFT, .. }) {
                 self.open_island(None);
+                // The pill shows Ferron's own state first.
+                if !own {
+                    self.show_code("");
+                }
             }
             return true;
         }
@@ -943,6 +998,17 @@ impl ShellApp {
                     self.history_click(hit);
                     return true;
                 }
+                if island.page == Page::Code && event.position.1 >= INPUT_HEIGHT as f64 {
+                    let code = &self.island_ai.code;
+                    if let Some(hit) = code.hit(event.position) {
+                        self.code_click(hit);
+                    } else if !code.picking()
+                        && let Some(session) = code.sessions.current()
+                        && let Some(index) = session.layout.copy_at(island.view.scroll, code::TOP, event.position) {
+                        island.copying = Some((index, answer::copy(session.layout.cards[index].code.clone())));
+                    }
+                    return true;
+                }
                 if island.page != Page::List
                     && let Some(answer) = &island.wrapped
                     && let Some(index) = answer.copy_at(island.view.scroll, island.page.top(), event.position) {
@@ -951,8 +1017,17 @@ impl ShellApp {
                 }
                 let voice = &mut self.island_ai.voice;
                 match button_at(event.position.0, event.position.1) {
+                    Some(Button::Code) => {
+                        if island.page == Page::Code {
+                            self.leave_code();
+                            self.island_page(Page::Answer);
+                        } else {
+                            self.show_code("");
+                        }
+                    }
                     Some(Button::History) => {
-                        let open = island.page == Page::Answer;
+                        let open = matches!(island.page, Page::Answer | Page::Code);
+                        self.leave_code();
                         self.island_page(if open { Page::List } else { Page::Answer });
                     }
                     Some(Button::Mic) => {
@@ -980,10 +1055,10 @@ impl ShellApp {
             }
             PointerEventKind::Axis { vertical, .. } => {
                 if vertical.value120 != 0 {
-                    island.scroll(vertical.value120 as f32 / 120. * SCROLL, &self.island_ai.history);
+                    island.scroll(vertical.value120 as f32 / 120. * SCROLL, &self.island_ai.history, &mut self.island_ai.code);
                 } else if vertical.absolute.is_finite() {
                     // Touchpads move the answer along with the fingers.
-                    island.scroll(vertical.absolute as f32, &self.island_ai.history);
+                    island.scroll(vertical.absolute as f32, &self.island_ai.history, &mut self.island_ai.code);
                 }
             }
             _ => {}
@@ -1025,7 +1100,8 @@ impl ShellApp {
             Event::Text(text) => {
                 island.input.dictate(&text);
                 // Never send a half-written question on its own.
-                let send = !island.input.typed() || island.send;
+                // Claude Code gets nothing without Enter.
+                let send = (!island.input.typed() || island.send) && island.page != Page::Code;
                 island.input.heard = None;
                 island.send = false;
                 if send && !text.is_empty() {
@@ -1047,7 +1123,11 @@ impl ShellApp {
 
     /// Lets Ferron act on commands before the text is finished.
     fn check_island(&mut self) {
-        let Some(island) = self.island.as_mut().filter(|i| !i.closing) else { return };
+        let Some(island) = self.island.as_mut().filter(|i| !i.closing && i.page != Page::Code) else { return };
+        // "Open Claude Code" belongs to the island itself.
+        if island.input.heard.is_none() && island.input.text.to_lowercase().contains("claude") {
+            return;
+        }
         // Copied words may not be the user's own. Nothing in them runs before Enter.
         if island.input.text.is_empty() {
             island.input.pasted = false;
@@ -1073,7 +1153,7 @@ impl ShellApp {
 
     fn island_live(&mut self, text: &str, status: Option<String>, complete: bool) {
         let busy = self.island_ai.busy;
-        let Some(island) = self.island.as_mut().filter(|i| !i.closing && !busy) else { return };
+        let Some(island) = self.island.as_mut().filter(|i| !i.closing && !busy && i.page != Page::Code) else { return };
         if let Some(status) = status {
             island.show(Page::Answer, status);
         }
@@ -1118,7 +1198,13 @@ impl ShellApp {
                         if island.input.heard.take().is_some() {
                             voice.stop_listening();
                         }
-                        island.input.paste(&text);
+                        let code = &mut self.island_ai.code;
+                        let aside = if island.page == Page::Code && !code.picking() {
+                            code.sessions.current_mut().and_then(|s| code::set_aside(&text, &mut s.pastes))
+                        } else {
+                            None
+                        };
+                        island.input.paste(aside.as_deref().unwrap_or(&text));
                         island.view.energy = 1.;
                     }
                     None => island.notice = Some("There is no text to paste.".into()),
@@ -1134,15 +1220,24 @@ impl ShellApp {
             island.view.scroll = 0.;
         }
 
+        if island.page == Page::Code && !island.closing {
+            let code = &mut self.island_ai.code;
+            code.prepare(&mut self.fonts, &island.input.text);
+            let end = code.hidden();
+            let follow = !code.picking() && code.sessions.current().is_some_and(|s| s.stick);
+            island.scroll = if follow { end } else { island.scroll.min(end) };
+        }
+
         let dt = now.saturating_duration_since(island.last).as_secs_f32().min(0.05);
         island.last = now;
         let busy = self.island_ai.busy;
         let speaking = self.island_ai.voice.speaking();
-        let compact = island.closing && (busy || island.unread || speaking);
+        let claude = self.island_ai.code.sessions.notice();
+        let compact = island.closing && (busy || island.unread || speaking || claude.is_some());
         if compact && island.compact_drawn { return None; }
         let (w, h) = if compact {
-            if busy || speaking { (140., 28.) } else { (120., 28.) }
-        } else { island.target(&self.island_ai.history) };
+            if busy || speaking || !island.unread && claude != Some(sessions::Notice::Working) { (140., 28.) } else { (120., 28.) }
+        } else { island.target(&self.island_ai.history, &self.island_ai.code) };
         if let Some((index, rx)) = &island.copying && let Ok(ok) = rx.try_recv() {
             if ok { island.copied = Some((*index, now)); }
             else { island.notice = Some("Copy failed. Check wl-copy.".into()); }
@@ -1158,11 +1253,12 @@ impl ShellApp {
         };
         let voice = &self.island_ai.voice;
         ease(&mut view.scroll, island.scroll, 24.);
-        ease(&mut view.thinking, f32::from(busy || voice.transcribing), 6.);
+        let working = island.page == Page::Code && self.island_ai.code.sessions.current().is_some_and(|s| s.working);
+        ease(&mut view.thinking, f32::from(busy || voice.transcribing || working), 6.);
         ease(&mut view.level, voice.level, 14.);
         ease(&mut view.mic, f32::from(voice.mic), 14.);
         ease(&mut view.sound, f32::from(!voice.muted), 14.);
-        for (value, button) in view.hover.iter_mut().zip([Button::History, Button::Mic, Button::Volume]) {
+        for (value, button) in view.hover.iter_mut().zip([Button::Code, Button::History, Button::Mic, Button::Volume]) {
             ease(value, f32::from(island.hover == Some(button)), 16.);
         }
         if voice.playing() {
@@ -1197,8 +1293,11 @@ impl ShellApp {
         let pixels = unsafe {
             std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u32>(), bytes.len() / 4)
         };
+        let code_hint = if island.page == Page::Code { self.island_ai.code.hint() } else { String::new() };
         let hint = if let Some(notice) = &island.notice {
             notice.as_str()
+        } else if island.page == Page::Code && !voice.listening() && !voice.transcribing {
+            &code_hint
         } else if busy {
             if island.question.is_empty() { "Thinking…" } else { &island.question }
         } else if voice.transcribing {
@@ -1214,12 +1313,17 @@ impl ShellApp {
         cv.clear(Color::TRANSPARENT);
         if compact && view.width.value < 200. {
             let search = island.question.to_ascii_lowercase();
-            let status = match (speaking, busy) {
+            let mut status = match (speaking, busy) {
                 (true, _) => answer::Status::Speaking,
                 (_, true) => answer::Status::Busy,
                 _ => answer::Status::Ready,
             };
             let label = if speaking { if voice.playing() { "Speaking" } else { "Loading" } }
+                else if !busy && !island.unread && let Some(notice) = claude {
+                    let (label, own) = code::label(notice);
+                    status = own;
+                    label
+                }
                 else if !busy { "Reply ready" }
                 else if self.island_ai.speak_next { "Will speak" }
                 else if ["search", "find", "look up", "read http"].iter().any(|word| search.contains(word)) { "Searching" }
@@ -1257,6 +1361,13 @@ impl ShellApp {
                 scale as f32,
                 dt,
             );
+            if island.page == Page::Code {
+                let (w, h) = (view.width.value, view.height.value);
+                let open = ((w - REST.0) / (OPEN_WIDTH - REST.0)).clamp(0., 1.);
+                let shown = smooth(0.35, 0.9, open) * smooth(25., 48., h);
+                let left = (WIDTH as f32 - w) / 2. * scale as f32;
+                self.island_ai.code.draw(&mut cv, &mut self.fonts, &mut self.svgs, view.scroll, island.pointer, copied, left, h, shown, scale as f32);
+            }
         }
 
         let surf = island.layer.wl_surface();
@@ -1405,14 +1516,16 @@ fn draw(
     }
 
     let icons = [
-        (HISTORY, HISTORY_ICON, 0., view.hover[0]),
-        (MIC, if mic { MIC_ICON } else { MIC_OFF_ICON }, view.mic, view.hover[1]),
-        (VOLUME, if sound { VOLUME_ICON } else { MUTED_ICON }, 0., view.hover[2]),
+        (CODE, CODE_ICON, 0., view.hover[0]),
+        (HISTORY, HISTORY_ICON, 0., view.hover[1]),
+        (MIC, if mic { MIC_ICON } else { MIC_OFF_ICON }, view.mic, view.hover[2]),
+        (VOLUME, if sound { VOLUME_ICON } else { MUTED_ICON }, 0., view.hover[3]),
     ];
     for (i, (offset, icon, active, hover)) in icons.into_iter().enumerate() {
         let on = match i {
-            0 => f32::from(earlier.page != Page::Answer),
-            1 => view.mic,
+            0 => f32::from(earlier.page == Page::Code),
+            1 => f32::from(matches!(earlier.page, Page::List | Page::Entry(_))),
+            2 => view.mic,
             _ => view.sound,
         };
         let cx = edge - offset * s;
@@ -1437,7 +1550,7 @@ fn draw(
         }
     }
 
-    if earlier.page != Page::List {
+    if !matches!(earlier.page, Page::List | Page::Code) {
         answer::draw(cv, fonts, svgs, answer, state, left, h - state.top, shown, s);
     }
     history::draw(cv, fonts, svgs, history, earlier, left, h - INPUT_HEIGHT, shown, s);
@@ -1623,6 +1736,7 @@ mod tests {
     fn buttons_have_their_own_targets() {
         let right = (WIDTH as f32 + OPEN_WIDTH) as f64 / 2.;
         let middle = INPUT_HEIGHT as f64 / 2.;
+        assert_eq!(button_at(right - CODE as f64, middle), Some(Button::Code));
         assert_eq!(button_at(right - HISTORY as f64, middle), Some(Button::History));
         assert_eq!(button_at(right - MIC as f64, middle), Some(Button::Mic));
         assert_eq!(button_at(right - VOLUME as f64, middle), Some(Button::Volume));

@@ -28,12 +28,14 @@ pub(super) enum Style {
     Inline,
     Code,
     Comment,
+    /// Small print.
+    Note,
 }
 
 impl Style {
     fn face(self) -> Face {
         match self {
-            Self::Plain => Face::Regular,
+            Self::Plain | Self::Note => Face::Regular,
             Self::Bold => Face::Bold,
             Self::Inline | Self::Code | Self::Comment => Face::Mono,
         }
@@ -84,16 +86,87 @@ pub(super) struct Layout {
     pub rows: Vec<Row>,
     pub cards: Vec<Card>,
     height: f32,
+    /// Space below the last row that is not part of `height`.
+    tail: f32,
+    /// The height of the visible part, if it is not the usual one.
+    pub limit: Option<f32>,
 }
+
+/// A place in a layout to go back to.
+pub(super) type Mark = (usize, usize, f32);
 
 impl Layout {
     /// The height of the visible part.
     pub fn view(&self) -> f32 {
-        self.height.min(MAX_VIEW)
+        self.total().min(self.limit.unwrap_or(MAX_VIEW))
+    }
+
+    fn total(&self) -> f32 {
+        self.height + self.tail
+    }
+
+    /// An empty conversation that grows at its end.
+    pub fn transcript() -> Self {
+        Self { height: PAD, tail: 16., ..Self::default() }
+    }
+
+    pub fn mark(&self) -> Mark {
+        (self.rows.len(), self.cards.len(), self.height)
+    }
+
+    pub fn rewind(&mut self, (rows, cards, height): Mark) {
+        self.rows.truncate(rows);
+        self.cards.truncate(cards);
+        self.height = height;
+    }
+
+    /// Adds formatted text below the rest.
+    pub fn markdown(&mut self, fonts: &mut Fonts, text: &str) {
+        let part = layout(fonts, text, TEXT_WIDTH);
+        if part.rows.is_empty() {
+            return;
+        }
+        self.gap(10.);
+        let down = self.height - PAD;
+        self.rows.extend(part.rows.into_iter().map(|row| Row { y: row.y + down, ..row }));
+        self.cards.extend(part.cards.into_iter().map(|card| Card { top: card.top + down, bottom: card.bottom + down, ..card }));
+        self.height = part.height - 16. + down;
+    }
+
+    /// Adds plain lines in one style.
+    pub fn line(&mut self, fonts: &mut Fonts, style: Style, marker: Option<&str>, text: &str) {
+        self.gap(if style == Style::Bold { 14. } else { 6. });
+        let px = if style == Style::Note { 12 } else { TEXT };
+        let indent = if marker.is_some() { 16 } else { 0 };
+        let mut marker = marker.map(str::to_owned);
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let chars: Vec<_> = line.trim_end().chars().map(|c| (style, if c == '\t' { ' ' } else { c })).collect();
+            self.wrap(fonts, &chars, Row { px, marker: marker.take(), indent, ..Row::default() }, TEXT_WIDTH);
+        }
+    }
+
+    /// Adds one line about what was done.
+    pub fn step(&mut self, fonts: &mut Fonts, name: &str, detail: &str) {
+        self.gap(3.);
+        let name = shorten(fonts, name, 12, 150);
+        let used = fonts.measure(12, &name).0 + 10;
+        let gap = fonts.measure_styled(Face::Mono, 12, " ").0;
+        // Mono letters are wider than the ones that `shorten` measures.
+        let room = ((TEXT_WIDTH - 16 - used) / gap.max(1)).max(1) as usize;
+        let mut detail: String = detail.to_owned();
+        if detail.chars().count() > room {
+            detail = detail.chars().take(room - 1).chain(['…']).collect();
+        }
+        let runs = vec![(Style::Plain, name), (Style::Comment, format!(" {detail}"))];
+        self.add(Row { px: 12, marker: Some("•".into()), indent: 16, runs, ..Row::default() }, LINE);
+    }
+
+    pub fn code(&mut self, fonts: &mut Fonts, label: &str, code: &str) {
+        self.card(fonts, label, code, TEXT_WIDTH);
     }
 
     pub fn hidden(&self) -> f32 {
-        self.height - self.view()
+        self.total() - self.view()
     }
 
     /// The header stays in view while its code scrolls, so Copy is always reachable.
@@ -411,7 +484,7 @@ pub(super) fn draw(
                 Style::Plain => white(0.86),
                 Style::Bold => white(1.),
                 Style::Code => white(0.92),
-                Style::Comment => white(0.45),
+                Style::Comment | Style::Note => white(0.45),
                 Style::Inline => {
                     let pill = Rect::new(pen, y + at(2.), size + 2 * pad, at(row.height - 4.));
                     cv.fill_rounded_rect(pill, 5. * s, white(0.13));
@@ -472,7 +545,7 @@ pub(super) fn draw(
 
     // The bar waits until the island has its full height.
     if height > layout.view() - 10. {
-        scrollbar(cv, x0 + width + at(10.), layout.view(), layout.height, state.scroll, s);
+        scrollbar(cv, x0 + width + at(10.), layout.view(), layout.total(), state.scroll, s);
     }
     // Separates the question from the answer.
     cv.fill_rect(Rect::new(x0, 0, width, s.round().max(1.) as i32), white(0.09));
@@ -538,6 +611,8 @@ pub(super) enum Status {
     Busy,
     Ready,
     Speaking,
+    /// Claude Code waits for a yes or no.
+    Asks,
 }
 
 pub(super) fn compact(
@@ -557,10 +632,14 @@ pub(super) fn compact(
     blob(cv, left + 19. * s, h / 2., 7. * s, 1., view, ready);
     let px = (13. * s).round() as u16;
     let baseline = (h / 2. + fonts.cap_height(px) / 2.).round() as i32;
-    let color = if ready { Color::rgb(129, 239, 182) } else { Color::WHITE };
+    let color = match status {
+        Status::Ready => Color::rgb(129, 239, 182),
+        Status::Asks => Color::rgb(255, 200, 92),
+        _ => Color::WHITE,
+    };
     fonts.draw(cv, (left + 35. * s) as i32, baseline, px, color, label);
     let bars = match status {
-        Status::Ready => 0,
+        Status::Ready | Status::Asks => 0,
         Status::Busy => 3,
         Status::Speaking => 4,
     };

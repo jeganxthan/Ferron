@@ -7,7 +7,7 @@ pub(super) const STRIP: f32 = 42.;
 const ROW: f32 = 52.;
 const PAD: f32 = 6.;
 const LIMIT: usize = 50;
-const BACK_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>"#;
+pub(super) const BACK_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>"#;
 const STOP_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="white"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/></svg>"#;
 
 #[derive(Clone, Debug)]
@@ -74,6 +74,8 @@ pub(super) enum Page {
     Answer,
     List,
     Entry(u64),
+    /// Claude Code. It draws itself.
+    Code,
 }
 
 impl Page {
@@ -94,7 +96,7 @@ pub(super) enum Hit {
 /// Finds what is at this point of the surface.
 pub(super) fn hit(page: Page, history: &History, scroll: f32, (x, y): (f64, f64)) -> Option<Hit> {
     let (x, y) = (x as f32 - (WIDTH as f32 - OPEN_WIDTH) / 2., y as f32 - INPUT_HEIGHT);
-    if page == Page::Answer || !(12.0..OPEN_WIDTH - 12.).contains(&x) || y < 0. {
+    if matches!(page, Page::Answer | Page::Code) || !(12.0..OPEN_WIDTH - 12.).contains(&x) || y < 0. {
         return None;
     }
     if y < STRIP {
@@ -137,7 +139,7 @@ pub(super) fn draw(
     shown: f32,
     s: f32,
 ) {
-    if state.page == Page::Answer || shown <= 0. {
+    if matches!(state.page, Page::Answer | Page::Code) || shown <= 0. {
         return;
     }
     let at = |v: f32| (v * s).round() as i32;

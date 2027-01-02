@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Refresh the shell and Settings without reinstalling the desktop session.
 # Pass --ai-preview to show Ferron AI outside Ferron OS. It also installs ferron-ai
-# and adds the Super+Alt and Super+Alt+Space shortcuts to your Ferron config if missing.
+# and adds the Super+Alt, Super+Alt+C and Super+Alt+Space shortcuts to your Ferron config if missing.
 # The choice is remembered in ~/.config/ferron/ai-preview. Delete that file to undo it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -73,6 +73,8 @@ add_shortcut() {
 if $preview; then
     add_shortcut --island Super+Alt \
         "Super+Alt hotkey-overlay-title=\"Ask Ferron AI\" { release { spawn \"$bin/ferron-shell\" \"--island\"; }; }"
+    add_shortcut --island-code Super+Alt+C \
+        "Super+Alt+C repeat=false hotkey-overlay-title=\"Claude Code Sessions\" { spawn \"$bin/ferron-shell\" \"--island-code\"; }"
     add_shortcut --island-speak Super+Alt+Space \
         "Super+Alt+Space repeat=false hotkey-overlay-title=\"Hear or Stop Ferron AI\" { spawn \"$bin/ferron-shell\" \"--island-speak\"; }"
 fi

@@ -22,6 +22,13 @@ fn main() {
         }
         return;
     }
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--island-code") {
+        if let Err(err) = wayland::code_sessions() {
+            eprintln!("Cannot open Claude Code: {err}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--island-speak") {
         if let Err(err) = wayland::speak_answer() {
             eprintln!("Cannot reach Ferron AI: {err}");

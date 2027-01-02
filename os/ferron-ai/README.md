@@ -370,6 +370,24 @@ front. Right after that, “search for …” goes on in the browser. Otherwise 
 still answers in the chat. Only the user's own words are sent, never text from a page or a
 model. Without Ferron Browser, searches open in the default browser when offered.
 
+### Claude Code sessions
+
+The `>_` button in the island, Super+Alt+C or “Open Claude Code in aether” shows Claude Code
+sessions. Each tab is the installed `claude` program in a folder that you choose, up to eight at
+once. They use your own Claude Code sign-in and settings, and keep working while the island is
+closed. The closed island then says “Claude asks” or “Claude done”.
+
+- Enter sends. Shift+Insert or Ctrl+V pastes, and longer texts show as “[Pasted text 1, 40 lines]”.
+- Ctrl+T adds a session, Ctrl+Tab and Ctrl+1 to 9 switch, Ctrl+C or Stop interrupts.
+- Before Claude Code changes something it asks, unless your settings allow it. Allow (or Enter),
+  Deny, Always, or type what it should do instead. Always ends with the session's program.
+- A session that is unused for 20 minutes stops its program to free memory. The next message
+  continues the conversation, also after a restart of the shell.
+
+The folders and conversation ids are in `~/.config/ferron/claude-code.json`. Claude Code does not
+ask whether you trust a folder here, and runs the settings and hooks of the folder, so only choose
+folders you trust. Code: `island_sessions.rs` and `island_code.rs` in `crates/ferron-shell`.
+
 ### Personality
 
 Settings → Ferron AI → Personality sets the name that the assistant uses for you and its
