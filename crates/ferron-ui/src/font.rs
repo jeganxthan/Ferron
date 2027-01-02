@@ -78,7 +78,9 @@ impl Fonts {
             Face::Bold => self.bold_data.or(self.regular_data),
             Face::Mono => MONO
                 .get_or_init(|| {
-                    ["monospace", "DejaVu Sans Mono"].into_iter().find_map(load_valid_font)
+                    ["monospace", "DejaVu Sans Mono"]
+                        .into_iter()
+                        .find_map(load_valid_font)
                 })
                 .or(self.regular_data),
         }
@@ -118,11 +120,16 @@ impl Fonts {
         }
         // Fontconfig can select the same variable font file for both faces.
         let coords = if face == Face::Bold {
-            font.variations().normalized_coords([("wght", 700.0)]).collect::<Vec<_>>()
+            font.variations()
+                .normalized_coords([("wght", 700.0)])
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        let adv = font.glyph_metrics(&coords).scale(px as f32).advance_width(gid);
+        let adv = font
+            .glyph_metrics(&coords)
+            .scale(px as f32)
+            .advance_width(gid);
 
         let mut scaler = self
             .scale_ctx
@@ -283,7 +290,10 @@ fn fallback(ch: char) -> Option<FontRef<'static>> {
     }
     let font = (|| {
         let pattern = format!("sans-serif:charset={:x}", u32::from(ch));
-        let out = Command::new("fc-match").args(["-f", "%{index}\n%{file}", &pattern]).output().ok()?;
+        let out = Command::new("fc-match")
+            .args(["-f", "%{index}\n%{file}", &pattern])
+            .output()
+            .ok()?;
         let out = String::from_utf8(out.stdout).ok()?;
         let (index, path) = out.split_once('\n')?;
         if found.iter().any(|(p, _)| p == path) {
@@ -313,7 +323,9 @@ fn fallback(ch: char) -> Option<FontRef<'static>> {
 /// which matters for fonts of tens of megabytes.
 fn map(path: &str) -> Option<&'static [u8]> {
     let file = std::fs::File::open(path).ok()?;
-    let length = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&n| n > 0)?;
+    let length = usize::try_from(file.metadata().ok()?.len())
+        .ok()
+        .filter(|&n| n > 0)?;
     // SAFETY: a private read-only mapping of an open file, never unmapped.
     unsafe {
         let start = libc::mmap(
