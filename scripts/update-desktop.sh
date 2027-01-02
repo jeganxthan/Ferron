@@ -58,8 +58,8 @@ add_shortcut() {
     # Done already, or moved to another key by hand.
     if grep -- "\"$option\"" "$config" | grep -qv '^ *Ctrl+Alt '; then return 0; fi
     new=$(mktemp)
-    awk -v bind="    $bind" \
-        '/^ *Ctrl\+Alt .*"--island"/ { next } { print } /^binds[ \t]*\{[ \t]*$/ && !done { print bind; done = 1 }' "$config" >"$new"
+    awk -v option="$option" -v bind="    $bind" \
+        'option == "--island" && /^ *Ctrl\+Alt .*"--island"/ { next } { print } /^binds[ \t]*\{[ \t]*$/ && !done { print bind; done = 1 }' "$config" >"$new"
     if grep -q -- "\"$option\"" "$new" && ferron validate -c "$new" >/dev/null 2>&1; then
         # Keep the oldest backup.
         [[ -e "$config.before-island" ]] || cp -p "$config" "$config.before-island"
@@ -76,4 +76,6 @@ if $preview; then
     add_shortcut --island-speak Super+Alt+Space \
         "Super+Alt+Space repeat=false hotkey-overlay-title=\"Hear or Stop Ferron AI\" { spawn \"$bin/ferron-shell\" \"--island-speak\"; }"
 fi
+add_shortcut --emoji Super+Ctrl+Space \
+    "Super+Ctrl+Space repeat=false hotkey-overlay-title=\"Pick Emoji\" { spawn \"$bin/ferron-shell\" \"--emoji\"; }"
 echo "Updated Ferron Shell and Settings. Close and reopen Settings to load the new version."

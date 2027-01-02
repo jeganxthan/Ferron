@@ -45,6 +45,7 @@ fn tab_name(asked: u8, got: u8) -> String {
 struct Chat {
     pending_close: Option<navigation::Pending>,
     pending_run: Option<terminal::Pending>,
+    pending_folder: Option<terminal::FolderChoice>,
     /// A search that can be opened in the browser instead.
     pending_browse: Option<String>,
     /// What "3", "no, I mean" and other short follow-ups refer to.
@@ -302,7 +303,7 @@ impl Chat {
     /// Runs the commands that are already clear in an unfinished text.
     fn live(&mut self, d: &mut impl Desktop, text: &str, idle: bool) -> Result<Live> {
         let mut live = Live::default();
-        if self.pending_run.is_some() {
+        if self.pending_run.is_some() || self.pending_folder.is_some() {
             return Ok(live);
         }
         if self.choices.is_empty() && self.topic.repeat(text).is_some() {
@@ -472,7 +473,10 @@ impl Chat {
     fn answer(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
         let before = std::mem::take(&mut self.topic);
         self.talking = matches!(before, memory::Topic::Search(_) | memory::Topic::Talk);
-        let waits = self.pending_scan.is_some() || self.pending_close.is_some() || self.pending_run.is_some();
+        let waits = self.pending_scan.is_some() || self.pending_close.is_some() || self.pending_run.is_some() || self.pending_folder.is_some();
+        if self.pending_folder.is_some() {
+            return self.respond(d, text);
+        }
         if let Some(reply) = self.browse(d, text, &before) {
             self.topic = before;
             return reply;
@@ -1150,6 +1154,8 @@ mod tests {
             if let Some(inside) = inside {
                 return if name == "docs" { vec![inside.join(name)] } else { Vec::new() };
             }
+            if name == "notes" { return vec!["/work/notes".into(), "/archive/old/notes".into()]; }
+            if name == "ridemap-rust" { return vec!["/home/me/Desktop/ridemap/ridemap-rust".into()]; }
             if name.eq_ignore_ascii_case("jsip") { vec!["/work/jsip".into()] } else { Vec::new() }
         }
         fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
@@ -1519,6 +1525,28 @@ mod tests {
         assert!(chat.answer(&mut d,"yes").unwrap().starts_with("Closed"));
         assert_eq!(d.windows.len(),1);
         assert_eq!(d.windows[0].id,2);
+    }
+
+    #[test]
+    fn terminal_folder_choices() {
+        let (mut chat,mut d)=(Chat::default(),Fake::default());
+        chat.answer(&mut d,"open ridemap-rust path in the terminal").unwrap();
+        assert_eq!(d.events, ["terminal /home/me/Desktop/ridemap/ridemap-rust -"]);
+        d.events.clear();
+        let ask = "open notes in the terminal";
+        let reply=chat.answer(&mut d,ask).unwrap();
+        assert!(reply.contains("1. /work/notes") && reply.contains("2. /archive/old/notes"));
+        chat.answer(&mut d,"4").unwrap();
+        assert!(d.events.is_empty());
+        chat.answer(&mut d,"the second one").unwrap();
+        assert_eq!(d.events, ["terminal /archive/old/notes -"]);
+        chat.answer(&mut d,ask).unwrap();
+        chat.answer(&mut d,"cancel").unwrap();
+        assert_eq!(d.events.len(),1);
+        chat.answer(&mut d,"open terminal in notes and run rm -rf build").unwrap();
+        chat.answer(&mut d,"1").unwrap();
+        assert_eq!(d.events.len(),1);
+        chat.answer(&mut d,"cancel").unwrap();
     }
 
     #[test]

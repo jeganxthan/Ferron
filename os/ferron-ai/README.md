@@ -298,7 +298,7 @@ Regenerate the self-contained Colab notebook with `python3 -B os/ferron-ai/train
 
 Open Settings → Ferron AI → Browse plugins. Settings fetches the GitHub Actions catalog from https://ferronos.github.io/ferron-ai-plugin/v2/catalog.json and verifies each downloaded program against its advertised size and SHA-256. The last catalog and fetched artifacts are cached under `$XDG_CACHE_HOME/ferron/ai-plugins/v2`. For development, point `FERRON_AI_CATALOG_DIR` at the plugin repository's generated public/v2 directory.
 
-Installed plugins appear on the main Ferron AI page. Their manifests in `$XDG_DATA_HOME/ferron/ai-plugins/installed` describe connection fields, actions and query triggers. A reply with `"summarize": true` has a `text` per item, which goes to the reasoning model in a separate conversation. “Summarize them” after a plugin answer repeats its question as a summary. Spoken answers go to the chosen speech model. Remove deletes the saved account first. Plugins run with user privileges. Only install from a trusted catalog.
+Installed plugins appear on the main Ferron AI page. Their manifests in `$XDG_DATA_HOME/ferron/ai-plugins/installed` describe connection fields, actions and query triggers. A reply with `"summarize": true` has a `text` per item, which goes to the reasoning model in a separate conversation. “Summarize them” after a plugin answer repeats its question as a summary. If its items have an `ask`, the list is numbered and “explain the second one” or “2” asks the same plugin about that item. Spoken answers go to the chosen speech model. Remove deletes the saved account first. Plugins run with user privileges. Only install from a trusted catalog.
 
 Mail uses an app password with TLS IMAP on port 993 and stores the account in Ferron Passwords. Ask “Check my important emails” or “How many unread emails do I have?”. Mail replies bypass the reasoning provider and speech output.
 
@@ -370,8 +370,12 @@ added.
 
 ### Commands in a terminal
 
-“Open terminal in path jsip and run npm start” finds the closest folder with that name, up
-to five levels below home, and runs the command there. “Docs inside aether” looks below
+“Open ridemap-rust path in the terminal” searches visible folders below home.
+For duplicate names, reply with a number, “the second one”, a listed path or “cancel”
+within two minutes. Use a full path to skip search, including for hidden folders,
+symlinks and the contents of node_modules, target and __pycache__.
+“Open terminal in path jsip and run npm start” runs the command in the selected folder.
+“Docs inside aether” looks below
 another folder, and “there” is the last one. Only
 the user's own words can run, never text from a model, a web page or a plugin. Commands
 that can delete, install or send something, or that combine several commands, need a yes.

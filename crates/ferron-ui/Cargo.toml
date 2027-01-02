@@ -8,5 +8,6 @@ authors.workspace = true
 [dependencies]
 libc = "0.2"
 swash = "0.2"
+unicode-segmentation = "1"
 resvg = { version = "0.45", default-features = false }
 ferron-themes = { path = "../ferron-themes" }

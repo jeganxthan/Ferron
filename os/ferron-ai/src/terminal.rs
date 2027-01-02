@@ -114,6 +114,7 @@ pub(super) fn parse(text: &str) -> Option<Ask> {
             name = name[..name.len() - end.len()].trim();
         }
     }
+    let name = name.trim_matches(['"', '“', '”', '`']);
     let lower = name.to_ascii_lowercase();
     let words: Vec<String> = lower.split_whitespace().map(str::to_owned).collect();
     // Tabs, monitors and further steps belong to the other commands.
@@ -168,8 +169,65 @@ fn bare(name: &str) -> &str {
     name
 }
 
+pub(super) struct FolderChoice {
+    paths: Vec<PathBuf>,
+    run: Run,
+    at: Instant,
+}
+
+fn choices(paths: &[PathBuf]) -> String {
+    let mut reply = String::from("Which folder should I use? Reply with its number or path.");
+    for (i, path) in paths.iter().take(10).enumerate() {
+        reply.push_str(&format!("\n{}. {}", i+1, short(path)));
+    }
+    if paths.len() > 10 {
+        reply.push_str(&format!("\n{} more matches. Give the full path to narrow it down.", paths.len()-10));
+    }
+    reply
+}
+
+fn selection(text: &str) -> Option<usize> {
+    let lower = text.trim().to_ascii_lowercase();
+    let mut input = lower.trim_end_matches(['.', '!', '?']);
+    while eat(&mut input, &["the", "number", "option", "folder"]) {}
+    let input = input.trim().trim_end_matches(" one");
+    match input {
+        "first" | "one" | "1st" => Some(1),
+        "second" | "two" | "2nd" => Some(2),
+        "third" | "three" | "3rd" => Some(3),
+        "fourth" | "four" => Some(4),
+        "fifth" | "five" => Some(5),
+        "sixth" | "six" => Some(6),
+        "seventh" | "seven" => Some(7),
+        "eighth" | "eight" => Some(8),
+        "ninth" | "nine" => Some(9),
+        "tenth" | "ten" => Some(10),
+        _ => input.parse().ok(),
+    }
+}
+
 impl Chat {
     pub(super) fn terminal(&mut self, d: &mut impl Desktop, text: &str) -> Option<Result<String>> {
+        if let Some(choice) = self.pending_folder.take()
+            && choice.at.elapsed() < Duration::from_secs(120)
+        {
+            let input = text.trim();
+            if matches!(input.to_ascii_lowercase().trim_end_matches(['.', '!']), "cancel" | "stop" | "no" | "never mind") {
+                return Some(Ok("Cancelled. Nothing ran.".into()));
+            }
+            let number = selection(input);
+            let selected = number.and_then(|n| n.checked_sub(1)).filter(|&i| i < 10)
+                .and_then(|i| choice.paths.get(i))
+                .or_else(|| choice.paths.iter().find(|p| p.as_path() == Path::new(input) || short(p) == input));
+            if let Some(folder) = selected {
+                return self.launch_in(d, folder.clone(), choice.run);
+            }
+            if number.is_some() || input.starts_with(['/', '~']) {
+                let prompt = choices(&choice.paths);
+                self.pending_folder = Some(choice);
+                return Some(Ok(prompt));
+            }
+        }
         if let Some(mut wait) = self.pending_run.take()
             && wait.at.elapsed() < Duration::from_secs(120)
         {
@@ -203,11 +261,20 @@ impl Chat {
             return None;
         }
         let ask = parse(text)?;
-        let folder = match self.folder(d, ask.folder.as_deref()) {
-            Ok(folder) => folder,
+        let mut paths = match self.folder_candidates(d, ask.folder.as_deref()) {
+            Ok(paths) => paths,
             Err(error) => return Some(Err(error)),
         };
-        let command = match ask.run {
+        if paths.len() > 1 {
+            let prompt = choices(&paths);
+            self.pending_folder = Some(FolderChoice { paths, run: ask.run, at: Instant::now() });
+            return Some(Ok(prompt));
+        }
+        self.launch_in(d, paths.pop()?, ask.run)
+    }
+
+    fn launch_in(&mut self, d: &mut impl Desktop, folder: PathBuf, run: Run) -> Option<Result<String>> {
+        let command = match run {
             Run::Nothing => return Some(self.start_terminal(d, &folder, None)),
             Run::Text(command) if !risky(&command) => {
                 return Some(self.start_terminal(d, &folder, Some(&command)));
@@ -225,18 +292,30 @@ impl Chat {
 
     /// Finds a folder by name. "There" is the last one that was used.
     pub(super) fn folder(&self, d: &mut impl Desktop, name: Option<&str>) -> Result<PathBuf> {
+        let paths = self.folder_candidates(d, name)?;
+        match paths.as_slice() {
+            [one] => Ok(one.clone()),
+            _ => Err(format!("Several folders match. Repeat the request with a full path.\n{}", choices(&paths))),
+        }
+    }
+
+    fn folder_candidates(&self, d: &mut impl Desktop, name: Option<&str>) -> Result<Vec<PathBuf>> {
         let home = || std::env::var_os("HOME").map(PathBuf::from).ok_or("No home folder.");
-        let Some(name) = name else { return Ok(home()?) };
+        let Some(name) = name else { return Ok(vec![home()?]) };
         let lower = name.to_lowercase();
         if matches!(lower.as_str(), "there" | "here" | "it" | "same" | "the same" | "that" | "same place") {
-            return self.last_folder.clone().ok_or_else(|| "Which folder? Please say its name.".into());
+            return self.last_folder.clone().map(|p| vec![p]).ok_or_else(|| "Which folder? Please say its name.".into());
         }
         if matches!(lower.as_str(), "home" | "~") {
-            return Ok(home()?);
+            return Ok(vec![home()?]);
+        }
+        if name.contains('/') {
+            let paths = d.folders(name, None);
+            return if paths.is_empty() { Err(format!("I couldn't find the folder “{name}”.")) } else { Ok(paths) };
         }
         let project = lower.strip_suffix(" project").or_else(|| lower.strip_prefix("project "));
         if let Some(name) = project.or((lower == "project").then_some("")) {
-            return super::plan::find_project(d.projects(), name).map(|p| p.path);
+            return super::plan::find_project(d.projects(), name).map(|p| vec![p.path]);
         }
         let mut found = d.folders(name, None);
         // "Docs inside the aether folder". A folder with the whole name comes first.
@@ -251,14 +330,10 @@ impl Chat {
                 return Err(format!("I couldn't find a folder named “{child}” in {}.", short(&parent)));
             }
         }
-        match found.as_slice() {
-            [] => Err(format!("I couldn't find a folder named “{name}” in your home folder.")),
-            [one] => Ok(one.clone()),
-            many => {
-                let list: Vec<_> = many.iter().take(6).map(|p| short(p)).collect();
-                Err(format!("Which “{name}” folder? I found {}.", list.join(", ")))
-            }
+        if found.is_empty() {
+            return Err(format!("I couldn't find a folder named “{name}” in your home folder."));
         }
+        Ok(found)
     }
 
     pub(super) fn start_terminal(

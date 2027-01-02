@@ -3,9 +3,15 @@ use std::os::fd::AsRawFd;
 use std::process::Command;
 use std::sync::Mutex;
 
-use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
+use swash::{
+    FontRef,
+    scale::{StrikeWith, image::Content},
+    shape::ShapeContext,
+    text::Codepoint,
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::gfx::{Canvas, Color};
 
@@ -36,6 +42,7 @@ pub struct Fonts {
     regular_data: Option<FontRef<'static>>,
     bold_data: Option<FontRef<'static>>,
     scale_ctx: ScaleContext,
+    emoji: HashMap<Box<str>, (u16, Option<Glyph>)>,
     cache: HashMap<(Face, u16, char), Option<Glyph>>,
 }
 
@@ -67,6 +74,7 @@ impl Fonts {
             bold_data,
             scale_ctx: ScaleContext::new(),
             cache: HashMap::new(),
+            emoji: HashMap::new(),
         }
     }
 
@@ -189,6 +197,106 @@ impl Fonts {
         })
     }
 
+    fn emoji_glyph(&mut self, px: u16, seq: &str) -> Option<&Glyph> {
+        if seq.len() > 128 {
+            return None;
+        }
+        if !matches!(self.emoji.get(seq), Some((size, _)) if *size == px) {
+            let glyph = self.render_emoji(px, seq);
+            if self.emoji.len() >= 256 {
+                self.emoji.clear();
+            }
+            self.emoji.insert(seq.into(), (px, glyph));
+        }
+        self.emoji.get(seq)?.1.as_ref()
+    }
+
+    fn render_emoji(&mut self, px: u16, seq: &str) -> Option<Glyph> {
+        let font = emoji_font()?;
+        let mut context = ShapeContext::new();
+        let mut shaper = context.builder(font).size(px as f32).build();
+        shaper.add_str(seq);
+        let mut ids = Vec::new();
+        shaper.shape_with(|cluster| {
+            ids.extend(
+                cluster
+                    .glyphs
+                    .iter()
+                    .filter(|g| g.advance > 0.)
+                    .map(|g| g.id),
+            );
+        });
+        // Unsupported combinations fall back to their individual components.
+        let &[id] = ids.as_slice() else {
+            return None;
+        };
+        if id == 0 {
+            return None;
+        }
+        let mut scaler = self.scale_ctx.builder(font).size(px as f32).build();
+        let image = Render::new(&[
+            Source::ColorOutline(0),
+            Source::ColorBitmap(StrikeWith::BestFit),
+        ])
+        .render(&mut scaler, id)?;
+        if image.content != Content::Color {
+            return None;
+        }
+        let w = image.placement.width as i32;
+        let h = image.placement.height as i32;
+        let adv = (px as f32 * 1.2).max(w as f32);
+        Some(Glyph {
+            w,
+            h,
+            left: (adv as i32 - w) / 2,
+            top: (h + self.cap_height(px).round() as i32) / 2,
+            adv,
+            cov: image.data,
+        })
+    }
+
+    fn visit(&mut self, face: Face, px: u16, text: &str, mut emit: impl FnMut(&Glyph, bool)) {
+        if text.is_ascii() {
+            for ch in text.chars() {
+                if let Some(g) = self.glyph(face, px, ch) {
+                    emit(g, false);
+                }
+            }
+            return;
+        }
+        for seq in text.graphemes(true) {
+            let first = seq.chars().next().unwrap();
+            let emoji = !seq.contains('\u{fe0e}')
+                && (seq.contains(['\u{fe0f}', '\u{20e3}'])
+                    || (!first.is_ascii()
+                        && first.is_emoji()
+                        && (first >= '\u{1f000}'
+                            || self.face(face).is_some_and(|f| f.charmap().map(first) == 0))));
+            if emoji && let Some(g) = self.emoji_glyph(px, seq) {
+                emit(g, true);
+                continue;
+            }
+            for ch in seq.chars() {
+                if matches!(
+                    ch,
+                    '\u{fe0e}' | '\u{fe0f}' | '\u{200d}' | '\u{e0020}'..='\u{e007f}'
+                ) {
+                    continue;
+                }
+                if emoji
+                    && ch.is_emoji()
+                    && !ch.is_ascii()
+                    && seq.len() != ch.len_utf8()
+                    && let Some(g) = self.emoji_glyph(px, ch.encode_utf8(&mut [0; 4]))
+                {
+                    emit(g, true);
+                } else if let Some(g) = self.glyph(face, px, ch) {
+                    emit(g, false);
+                }
+            }
+        }
+    }
+
     pub fn measure(&mut self, px: u16, text: &str) -> (i32, i32) {
         self.measure_styled(Face::Regular, px, text)
     }
@@ -200,11 +308,7 @@ impl Fonts {
         };
         let metrics = font.metrics(&[]).scale(px as f32);
         let mut width = 0.0f32;
-        for ch in text.chars() {
-            if let Some(g) = self.glyph(face, px, ch) {
-                width += g.adv;
-            }
-        }
+        self.visit(face, px, text, |g, _| width += g.adv);
         (
             width.ceil() as i32,
             (metrics.ascent + metrics.descent).ceil() as i32,
@@ -249,25 +353,58 @@ impl Fonts {
     ) {
         let face = face.into();
         let mut pen_x = x as f32;
-        for ch in text.chars() {
-            let Some(g) = self.glyph(face, px, ch) else {
-                continue;
-            };
+        self.visit(face, px, text, |g, emoji| {
             let gx = pen_x.round() as i32 + g.left;
             let gy = baseline_y - g.top;
             let w = g.w;
             let h = g.h;
             for row in 0..h {
                 for col in 0..w {
-                    let a = g.cov[(row * w + col) as usize];
+                    let index = (row * w + col) as usize;
+                    if emoji {
+                        let rgba = &g.cov[index * 4..];
+                        cv.blend_cov(
+                            gx + col,
+                            gy + row,
+                            Color::rgba(rgba[0], rgba[1], rgba[2], color.a() as u8),
+                            rgba[3],
+                        );
+                        continue;
+                    }
+                    let a = g.cov[index];
                     if a > 0 {
                         cv.blend_cov(gx + col, gy + row, color, a);
                     }
                 }
             }
             pen_x += g.adv;
-        }
+        });
     }
+}
+
+fn emoji_font() -> Option<FontRef<'static>> {
+    static FONT: std::sync::OnceLock<Option<FontRef<'static>>> = std::sync::OnceLock::new();
+    *FONT.get_or_init(|| {
+        let bytes = load_fc_font("emoji:color=true")
+            .filter(|bytes| {
+                FontRef::from_index(bytes, 0).is_some_and(|font| {
+                    font.charmap().map('😀') != 0 && {
+                        let mut ctx = ScaleContext::new();
+                        let scaler = ctx.builder(font).build();
+                        scaler.has_color_bitmaps() || scaler.has_color_outlines()
+                    }
+                })
+            })
+            .or_else(|| {
+                [
+                    "/usr/lib64/firefox/fonts/TwemojiMozilla.ttf",
+                    "/usr/lib/firefox/fonts/TwemojiMozilla.ttf",
+                ]
+                .iter()
+                .find_map(|path| std::fs::read(path).ok())
+            })?;
+        FontRef::from_index(Box::leak(bytes.into_boxed_slice()), 0)
+    })
 }
 
 fn load_valid_font(pattern: &str) -> Option<FontRef<'static>> {
@@ -369,6 +506,28 @@ mod tests {
         }
         // Never a character, so no font has it.
         assert!(fallback('\u{10ffff}').is_none());
+    }
+
+    #[test]
+    fn emoji_preserve_color_and_ascii_spacing() {
+        let mut fonts = Fonts::new();
+        let digits = fonts.measure(24, "123");
+        assert!(fonts.emoji.is_empty());
+        if emoji_font().is_none() || !fonts.has_font() {
+            return;
+        }
+        let mut pixels = [0; 64 * 48];
+        fonts.draw(
+            &mut Canvas::new(&mut pixels, 64, 48),
+            0,
+            32,
+            24,
+            Color::rgb(255, 255, 255),
+            "😀",
+        );
+        assert!(pixels.iter().any(|p| (p >> 16) & 255 != p & 255));
+        assert_eq!(fonts.measure(24, "123"), digits);
+        assert_eq!(fonts.measure(24, "😀").0, fonts.measure(24, "😀️").0);
     }
 
     #[test]

@@ -416,6 +416,7 @@ binds {
     Mod+Return hotkey-overlay-title="Open Terminal" { spawn "alacritty"; }
     Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
     Super+Space hotkey-overlay-title="Open the Ferron Launcher" { spawn "ferron-shell" "--launcher"; }
+    Super+Ctrl+Space repeat=false hotkey-overlay-title="Pick Emoji" { spawn "ferron-shell" "--emoji"; }
     Super+C hotkey-overlay-title="Open Clipboard History" { spawn "ferron-shell" "--launcher" "--clipboard"; }
     Super+Shift+O hotkey-overlay-title="Recognize Text (OCR)" { spawn "ferron-ocr"; }
     Super+Alt+L hotkey-overlay-title="Lock the Screen" { spawn "ferron-shell" "--lock"; }

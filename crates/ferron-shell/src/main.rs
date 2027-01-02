@@ -47,6 +47,14 @@ fn main() {
         return;
     }
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "--emoji") {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new("python3")
+            .args(["-I", "-c", include_str!("emoji.py")])
+            .exec();
+        eprintln!("Cannot open emoji picker: {error}");
+        std::process::exit(1);
+    }
     if args.iter().any(|arg| arg == "--launcher") {
         if args.iter().any(|arg| arg == "--clipboard") {
             ferron_shell::launcher::run_clipboard();

@@ -391,7 +391,8 @@ impl Plugins {
             }
             Some(Ok(_)) if open && !busy => self.connect(ui, p),
             Some(Ok(_)) => {
-                ui.text("Connect an account to use it.").muted().text_sm();
+                let basics = p.without_account.as_str();
+                ui.text(if basics.is_empty() { "Connect an account to use it." } else { basics }).muted().text_sm();
             }
             Some(Err(error)) => {
                 ui.row().items_center().w_fill().gap(8).children(|ui| {

@@ -38,6 +38,9 @@ pub struct Plugin {
     pub hint: String,
     pub example: String,
     pub button: String,
+    /// What works before an account is connected. Empty if nothing does.
+    #[serde(default)]
+    pub without_account: String,
     pub fields: Vec<Field>,
     pub actions: Vec<(String, String)>,
     pub triggers: Vec<String>,
