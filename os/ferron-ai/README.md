@@ -372,21 +372,26 @@ model. Without Ferron Browser, searches open in the default browser when offered
 
 ### Claude Code sessions
 
-The `>_` button in the island, Super+Alt+C or “Open Claude Code in aether” shows Claude Code
-sessions. Each tab is the installed `claude` program in a folder that you choose, up to eight at
-once. They use your own Claude Code sign-in and settings, and keep working while the island is
-closed. The closed island then says “Claude asks” or “Claude done”.
+Install the Claude Code plugin in Settings → Ferron AI → Browse plugins. The `>_` button in the
+island, Super+Alt+C or “Open Claude Code in aether” then shows Claude Code sessions. Each tab is
+the installed `claude` program in a folder that you choose, up to eight at once. They use your own
+Claude Code sign-in and settings, and keep working while the island is closed. The closed island
+then says “Claude asks” or “Claude done”.
 
 - Enter sends. Shift+Insert or Ctrl+V pastes, and longer texts show as “[Pasted text 1, 40 lines]”.
+- Chats (Ctrl+R) lists earlier chats from the island and the terminal. Type to search, Enter
+  continues one and shows its last 200 messages. Tabs also keep their messages after a restart.
 - Ctrl+T adds a session, Ctrl+Tab and Ctrl+1 to 9 switch, Ctrl+C or Stop interrupts.
 - Before Claude Code changes something it asks, unless your settings allow it. Allow (or Enter),
   Deny, Always, or type what it should do instead. Always ends with the session's program.
 - A session that is unused for 20 minutes stops its program to free memory. The next message
-  continues the conversation, also after a restart of the shell.
+  continues the conversation.
+- Don't continue a chat here while it is still running in a terminal.
 
 The folders and conversation ids are in `~/.config/ferron/claude-code.json`. Claude Code does not
 ask whether you trust a folder here, and runs the settings and hooks of the folder, so only choose
-folders you trust. Code: `island_sessions.rs` and `island_code.rs` in `crates/ferron-shell`.
+folders you trust. The plugin starts `claude` and reads its saved chats. The island draws them:
+`island_sessions.rs` and `island_code.rs` in `crates/ferron-shell`.
 
 ### Personality
 

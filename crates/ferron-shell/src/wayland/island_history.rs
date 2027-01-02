@@ -79,6 +79,11 @@ pub(super) enum Page {
 }
 
 impl Page {
+    /// Claude Code has more to show at once.
+    pub fn width(self) -> f32 {
+        if self == Self::Code { code::CODE_WIDTH } else { OPEN_WIDTH }
+    }
+
     /// Where the content below the input starts.
     pub fn top(self) -> f32 {
         INPUT_HEIGHT + if self == Self::Answer { 0. } else { STRIP }

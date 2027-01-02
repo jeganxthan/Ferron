@@ -4,7 +4,7 @@ use crate::{
     plugin_catalog::{Plugin, installed, target},
     plugin_host::{Reply, request},
 };
-use cpui::{Color, IconName, Rect, Ui};
+use cpui::{Bitmap, Color, IconName, Rect, Ui};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -89,6 +89,8 @@ fn install(p: &Plugin) -> Result<()> {
     market::store(&p.manifest()?, &bytes).map_err(err)
 }
 
+/// Who is signed in, or why it is unknown.
+type Account = std::result::Result<String, String>;
 #[derive(Default)]
 struct Form {
     id: String,
@@ -101,7 +103,7 @@ enum Event {
     Installed(String),
     Removed,
     /// The signed-in account of every installed plugin, or why it is unknown.
-    Accounts(BTreeMap<String, Result<String>>),
+    Accounts(BTreeMap<String, Account>),
     Connected(Reply),
 }
 pub struct Plugins {
@@ -109,7 +111,8 @@ pub struct Plugins {
     available: Vec<Plugin>,
     active: Vec<Plugin>,
     form: Form,
-    accounts: Option<BTreeMap<String, Result<String>>>,
+    accounts: Option<BTreeMap<String, Account>>,
+    logos: BTreeMap<String, Option<Bitmap>>,
     pending: Option<Job<Event>>,
     status: String,
     offline: bool,
@@ -122,6 +125,7 @@ impl Default for Plugins {
             active: installed(),
             form: Form::default(),
             accounts: None,
+            logos: BTreeMap::new(),
             pending: None,
             status: String::new(),
             offline: false,
@@ -139,9 +143,13 @@ impl Plugins {
         let active = self.active.clone();
         self.pending = Some(ai::spawn(move || {
             let accounts = active.iter().map(|p| {
-                let account = request(p, "status", &(), "").and_then(|r| {
-                    if r.error.is_empty() { Ok(r.account) } else { Err("Unlock Ferron Passwords to see the account.") }
-                });
+                let account = match request(p, "status", &(), "") {
+                    Ok(r) if r.error.is_empty() => Ok(r.account),
+                    // Without fields nothing is saved in Ferron Passwords.
+                    Ok(r) if p.fields.is_empty() => Err(r.error),
+                    Ok(_) => Err("Unlock Ferron Passwords to see the account.".into()),
+                    Err(error) => Err(error.into()),
+                };
                 (p.id.clone(), account)
             });
             Ok(Event::Accounts(accounts.collect()))
@@ -185,6 +193,15 @@ impl Plugins {
         match event {
             Err(e) => self.status = e.into(),
             Ok(Event::Catalog(list, offline)) => {
+                for old in &mut self.active {
+                    // Logos may change without a new version.
+                    if let Some(new) = list.iter().find(|p| p.id == old.id && p.version == old.version && p.logo != old.logo) {
+                        old.logo = new.logo.clone();
+                        if let (Ok(path), Ok(data)) = (old.manifest(), serde_json::to_vec(old)) {
+                            let _ = market::store(&path, &data);
+                        }
+                    }
+                }
                 self.available = list;
                 self.offline = offline;
             }
@@ -235,17 +252,18 @@ impl Plugins {
                 })
                 .muted()
                 .text_sm();
-                for p in &self.available {
+                for p in &self.available.clone() {
                     let current = self.active.iter().find(|a| a.id == p.id);
-                    let same = current.is_some_and(|a| a.program() == p.program());
+                    let same = current.is_some_and(|a| !p.newer_than(a));
+                    let current = current.is_some();
                     ui.key(&p.id, |ui| {
                         ui.card().w_fill().gap(8).children(|ui| {
-                            header(ui, p, |ui| {
+                            header(ui, p, self.logo(p).as_ref(), |ui| {
                                 ui.text(&p.version).muted().text_sm();
                                 if ui
                                     .button(if same {
                                         "Installed"
-                                    } else if current.is_some() {
+                                    } else if current {
                                         "Update"
                                     } else {
                                         "Install"
@@ -299,6 +317,9 @@ impl Plugins {
             ui.request_repaint_after(Duration::from_millis(100));
         }
         self.browsing
+    }
+    fn logo(&mut self, p: &Plugin) -> Option<Bitmap> {
+        self.logos.entry(p.logo.clone()).or_insert_with(|| crate::app_icons::svg(p.logo.as_bytes())).clone()
     }
     fn connect(&mut self, ui: &mut Ui<'_>, p: &Plugin) {
         let mut valid = true;
@@ -362,9 +383,9 @@ impl Plugins {
         let signed_in = matches!(&account, Some(Ok(a)) if !a.is_empty());
         let missing = matches!(&account, Some(Ok(a)) if a.is_empty());
         let open = self.form.id == p.id;
-        header(ui, p, |ui| {
+        header(ui, p, self.logo(p).as_ref(), |ui| {
             ui.text("Installed").muted().text_sm();
-            if missing && !open && ui.button("Connect").primary().disabled(busy).clicked() {
+            if missing && !open && !p.fields.is_empty() && ui.button("Connect").primary().disabled(busy).clicked() {
                 self.form = Form { id: p.id.clone(), ..Default::default() };
             }
             if !(open && self.form.confirm) && ui.button("Remove").disabled(busy).clicked() {
@@ -372,8 +393,8 @@ impl Plugins {
             }
         });
         if open && self.form.confirm {
-            ui.text(format!("Remove {}? This also deletes its saved account from Ferron Passwords.", p.name))
-                .text_sm();
+            let account = if p.fields.is_empty() { "" } else { " This also deletes its saved account from Ferron Passwords." };
+            ui.text(format!("Remove {}?{account}", p.name)).text_sm();
             ui.row().gap(8).children(|ui| {
                 if ui.button("Cancel").disabled(busy).clicked() {
                     self.form = Form::default();
@@ -408,20 +429,22 @@ impl Plugins {
         }
     }
 }
-fn header(ui: &mut Ui<'_>, p: &Plugin, controls: impl FnOnce(&mut Ui<'_>)) {
+fn header(ui: &mut Ui<'_>, p: &Plugin, logo: Option<&Bitmap>, controls: impl FnOnce(&mut Ui<'_>)) {
     ui.row().w_fill().gap(10).items_center().children(|ui| {
-        ui.canvas(34, 34).paint(|paint| {
-            paint.rounded(Rect::new(0., 0., 34., 34.), 9., Color::hex(0x237af3));
+        if let Some(logo) = logo {
+            ui.image(logo).size(30, 30).alt(&p.name);
+        } else { ui.canvas(30, 30).paint(|paint| {
+            paint.rounded(Rect::new(0., 0., 30., 30.), 8., Color::hex(0x3a3a40));
             paint.icon(
                 IconName::ALL
                     .iter()
                     .copied()
                     .find(|i| i.name().eq_ignore_ascii_case(&p.icon))
                     .unwrap_or(IconName::Cpu),
-                Rect::new(6., 6., 22., 22.),
+                Rect::new(6., 6., 18., 18.),
                 Color::hex(0xffffff),
             );
-        });
+        }); }
         ui.heading(&p.name).text_size(16).w_fill();
         controls(ui);
     });
@@ -455,7 +478,7 @@ mod tests {
             plugin.icon = "mail".into();
             let mut plugins = Plugins { active: vec![plugin], ..Default::default() };
             plugins.active.truncate(1);
-            plugins.accounts = Some([("sample".into(), account.map(str::to_owned))].into());
+            plugins.accounts = Some([("sample".into(), account.map(str::to_owned).map_err(str::to_owned))].into());
             if confirm {
                 plugins.form = Form { id: "sample".into(), confirm, ..Default::default() };
             }
@@ -476,6 +499,34 @@ mod tests {
             }
         }
     }
+    /// Shows the catalog in FERRON_AI_CATALOG_DIR, if there is one.
+    #[test]
+    fn logos_replace_the_plain_icon() {
+        let mut logo = entry("sample");
+        logo["logo"] = serde_json::json!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#f00" d="M0 0h24v24H0z"/></svg>"##);
+        let logo: Plugin = serde_json::from_value(logo).unwrap();
+        let plain: Plugin = serde_json::from_value(entry("plain")).unwrap();
+        let mut plugins = Plugins { active: vec![], browsing: true, ..Default::default() };
+        assert!(plugins.logo(&logo).is_some() && plugins.logo(&plain).is_none());
+        let (Ok(source), Ok(dir)) = (env::var(SOURCE), env::var("FERRON_PANEL_PREVIEW")) else { return };
+        plugins.available = parse(&fs::read(PathBuf::from(source).join("catalog.json")).unwrap()).unwrap();
+        plugins.active = plugins.available[1..3].to_vec();
+        plugins.accounts = Some(BTreeMap::new());
+        let mut page = Page(plugins);
+        for name in ["catalog", "installed"] {
+            page.0.browsing = name == "catalog";
+            let mut target = cpui::Offscreen::new(640., 620., 1.5).unwrap();
+            let mut ctx = cpui::Context::new(cpui::Theme::dark());
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut page);
+            }
+            let mut image = b"P6 960 930 255\n".to_vec();
+            for pixel in &target.snapshot().pixels {
+                image.extend(&pixel.to_be_bytes()[1..]);
+            }
+            fs::write(PathBuf::from(&dir).join(format!("plugin-{name}.ppm")), image).unwrap();
+        }
+    }
     #[test]
     fn catalog_supports_new_plugins_and_rejects_duplicate_or_unsafe_entries() {
         let list = |plugins: Vec<serde_json::Value>| {
@@ -490,5 +541,15 @@ mod tests {
         let mut bad = entry("wrong");
         bad["files"][target()]["sha256"] = serde_json::json!("../bin");
         assert!(list(vec![bad]).is_err());
+        // Another build of the same version is no update.
+        let version = |v: &str, sum: &str| {
+            let mut p = entry("sample");
+            p["version"] = serde_json::json!(v);
+            p["files"][target()]["sha256"] = serde_json::json!(sum.repeat(64));
+            list(vec![p]).unwrap().remove(0)
+        };
+        let installed = version("1.9.0", "a");
+        assert!(!version("1.9.0", "b").newer_than(&installed) && !version("1.8.9", "b").newer_than(&installed));
+        assert!(version("1.10.0", "b").newer_than(&installed) && version("1.9.1", "a").newer_than(&installed));
     }
 }

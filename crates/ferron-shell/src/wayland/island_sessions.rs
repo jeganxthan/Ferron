@@ -1,5 +1,5 @@
-//! Claude Code sessions. Each one is the installed `claude` program in a folder of its own, which
-//! keeps running while the island is closed. Claude Code asks before it changes anything, as set
+//! Claude Code sessions. The Claude Code plugin runs the installed `claude` program in the folder
+//! of each session and reads the earlier chats. A session keeps running while the island is closed. Claude Code asks before it changes anything, as set
 //! up by the user, and only a click or Enter in the island answers it.
 use super::answer::{Layout, Style};
 use super::*;
@@ -42,6 +42,36 @@ pub(in crate::wayland) enum Event {
     Exit(String),
     /// Folders for the picker.
     Folders(Vec<PathBuf>),
+    /// Chats to continue, the newest first.
+    Chats(Vec<Chat>),
+    /// What was written before, if it could be read.
+    Earlier(Option<Vec<Value>>),
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub(in crate::wayland) struct Chat {
+    pub id: String,
+    pub folder: PathBuf,
+    pub title: String,
+    /// Seconds since 1970.
+    pub time: i64,
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// Asks the plugin for something that it answers at once.
+fn ask_plugin(program: &Path, action: &str, fields: Value) -> Option<Value> {
+    let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let sent = writeln!(child.stdin.take()?, "{}", request(action, fields));
+    let out = child.wait_with_output().ok()?;
+    sent.ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn request(action: &str, fields: Value) -> Value {
+    json!({"action": action, "fields": fields, "text": ""})
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -202,15 +232,6 @@ fn read(line: &str) -> Vec<Event> {
     }
 }
 
-/// The installed Claude Code. Services don't always have the user's own programs in their path.
-pub(super) fn claude() -> Option<PathBuf> {
-    let own = [".local/bin", ".claude/local", ".npm-global/bin"].map(|p| home().join(p));
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .chain(own)
-        .map(|dir| dir.join("claude"))
-        .find(|path| path.is_file())
-}
-
 struct Process {
     run: u64,
     /// Lines for the program. Dropping this ends it after its current work.
@@ -223,18 +244,10 @@ impl Process {
     fn start(program: &Path, key: u64, run: u64, folder: &Path, resume: Option<&str>, tx: &Sender<Message>) -> std::io::Result<Self> {
         let mut command = Command::new(program);
         command
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
-            // Without this tool Claude asks in its answer, where the user can write back.
-            .args(["--include-partial-messages", "--permission-prompt-tool", "stdio", "--disallowedTools=AskUserQuestion"])
             .current_dir(folder)
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(id) = resume {
-            command.args(["--resume", id]);
-        }
         let mut child = command.spawn()?;
         let missing = || std::io::Error::other("no pipe");
         let mut stdin = child.stdin.take().ok_or_else(missing)?;
@@ -243,6 +256,8 @@ impl Process {
         let child = Arc::new(Mutex::new(child));
         let working = Arc::new(AtomicBool::new(true));
         let (input, lines) = mpsc::channel::<String>();
+        // The plugin reads this line and then becomes Claude Code.
+        let _ = input.send(request("session", json!({"folder": folder, "conversation": resume})).to_string());
         let busy = working.clone();
         thread::spawn(move || {
             loop {
@@ -293,6 +308,14 @@ impl Process {
     }
 }
 
+/// What was written before in a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Earlier {
+    Unread,
+    Reading,
+    Known,
+}
+
 #[derive(Debug)]
 enum Block {
     User(String),
@@ -308,6 +331,7 @@ pub(super) struct Session {
     conversation: Option<String>,
     /// The conversation is from before, so it may be gone.
     resuming: bool,
+    earlier: Earlier,
     process: Option<Process>,
     blocks: Vec<Block>,
     /// The answer that is still being written.
@@ -329,11 +353,12 @@ pub(super) struct Session {
 
 impl Session {
     fn new(key: u64, folder: PathBuf, conversation: Option<String>) -> Self {
-        let layout = Layout::transcript();
-        let mut session = Self {
+        let layout = Layout::transcript(code::TEXT_WIDTH);
+        Self {
             key,
             folder,
             resuming: conversation.is_some(),
+            earlier: if conversation.is_some() { Earlier::Unread } else { Earlier::Known },
             conversation,
             process: None,
             blocks: Vec::new(),
@@ -348,15 +373,34 @@ impl Session {
             stick: true,
             draft: String::new(),
             pastes: Vec::new(),
-        };
-        if session.resuming {
-            session.push(Block::Note("Your earlier conversation goes on here.".into()));
         }
-        session
     }
 
     fn name(&self) -> String {
         self.folder.file_name().map_or_else(|| short(&self.folder), |n| n.to_string_lossy().into_owned())
+    }
+
+    pub fn loading(&self) -> bool {
+        self.earlier != Earlier::Known
+    }
+
+    /// Puts what was written before above the rest.
+    fn add_earlier(&mut self, messages: Option<Vec<Value>>) {
+        self.earlier = Earlier::Known;
+        let Some(messages) = messages else {
+            return self.push(Block::Note("The earlier messages could not be read.".into()));
+        };
+        let text = |m: &Value| m["text"].as_str().map(clean);
+        let blocks: Vec<Block> = messages.iter().filter_map(|m| match m["type"].as_str()? {
+            "user" => Some(Block::User(text(m)?)),
+            "text" => Some(Block::Text(text(m)?)),
+            "tool" => Some(Block::Tool(clean(m["name"].as_str()?), detail(&m["input"], &self.folder))),
+            _ => None,
+        }).collect();
+        self.blocks.splice(0..0, blocks);
+        self.layout = Layout::transcript(code::TEXT_WIDTH);
+        self.fixed = (0, self.layout.mark());
+        self.dirty = true;
     }
 
     pub fn ask(&self) -> Option<&Ask> {
@@ -371,7 +415,7 @@ impl Session {
         self.blocks.push(block);
         if self.blocks.len() > MAX_BLOCKS {
             self.blocks.drain(..MAX_BLOCKS / 3);
-            self.layout = Layout::transcript();
+            self.layout = Layout::transcript(code::TEXT_WIDTH);
             self.fixed = (0, self.layout.mark());
         }
         self.dirty = true;
@@ -469,7 +513,8 @@ impl Session {
                     }));
                 }
             }
-            Event::Folders(_) => {}
+            Event::Earlier(messages) => self.add_earlier(messages),
+            Event::Folders(_) | Event::Chats(_) => {}
         }
     }
 
@@ -499,6 +544,10 @@ pub(super) struct Sessions {
     used: Vec<PathBuf>,
     /// Folders that can be suggested.
     pub known: Vec<PathBuf>,
+    /// Chats to continue, once they are known.
+    pub chats: Option<Vec<Chat>>,
+    /// The program of the installed plugin.
+    pub plugin: Option<PathBuf>,
     /// Where the open folders are kept. `None` in tests.
     file: Option<PathBuf>,
 }
@@ -506,7 +555,60 @@ pub(super) struct Sessions {
 impl Sessions {
     pub fn new(tx: Sender<Message>) -> Self {
         let file = crate::dynamic_island::path().with_file_name("claude-code.json");
-        Self { tx, next: 0, loaded: false, list: Vec::new(), active: 0, used: Vec::new(), known: Vec::new(), file: Some(file) }
+        Self { tx, next: 0, loaded: false, list: Vec::new(), active: 0, used: Vec::new(), known: Vec::new(), chats: None, plugin: None, file: Some(file) }
+    }
+
+    /// Without its plugin Claude Code stops and the tabs are kept for later.
+    pub fn find_plugin(&mut self) {
+        let plugin = crate::plugin_catalog::installed().into_iter().find(|p| p.id == "claude-code");
+        self.plugin = plugin.and_then(|p| p.program().ok());
+        if self.plugin.is_none() {
+            for session in self.list.drain(..) {
+                if let Some(process) = session.process {
+                    process.end();
+                }
+            }
+            (self.active, self.loaded) = (0, false);
+        }
+    }
+
+    /// Reads the earlier messages of the open session, once.
+    pub fn read_earlier(&mut self) {
+        let (tx, plugin) = (self.tx.clone(), self.plugin.clone());
+        let Some(session) = self.list.get_mut(self.active).filter(|s| s.earlier == Earlier::Unread) else { return };
+        session.earlier = Earlier::Reading;
+        let (key, id) = (session.key, session.conversation.clone());
+        thread::spawn(move || {
+            let reply = plugin.and_then(|p| ask_plugin(&p, "chat", json!({"conversation": id})));
+            tx.send((key, 0, Event::Earlier(reply.and_then(|r| r["messages"].as_array().cloned()))))
+        });
+    }
+
+    /// Looks for chats to continue in the background.
+    pub fn find_chats(&self) {
+        let (tx, Some(plugin)) = (self.tx.clone(), self.plugin.clone()) else { return };
+        thread::spawn(move || {
+            let reply = ask_plugin(&plugin, "chats", json!({})).unwrap_or_default();
+            let mut chats: Vec<Chat> = serde_json::from_value(reply["chats"].clone()).unwrap_or_default();
+            chats.retain(|c| is_id(&c.id) && c.folder.is_dir());
+            for chat in &mut chats {
+                chat.title = clean(&chat.title).replace('\n', " ");
+            }
+            tx.send((0, 0, Event::Chats(chats)))
+        });
+    }
+
+    /// Goes on with an earlier chat, in its tab if it has one.
+    pub fn resume(&mut self, chat: &Chat) -> Result<(), &'static str> {
+        if let Some(at) = self.list.iter().position(|s| s.conversation.as_ref() == Some(&chat.id)) {
+            self.active = at;
+            return Ok(());
+        }
+        self.open(&chat.folder)?;
+        let key = self.next;
+        self.list[self.active] = Session::new(key, self.list[self.active].folder.clone(), Some(chat.id.clone()));
+        self.save();
+        Ok(())
     }
 
     /// Brings back the folders from last time. No program starts before the first message.
@@ -516,10 +618,10 @@ impl Sessions {
             let saved: Value = saved.and_then(|s| serde_json::from_slice(&s).ok()).unwrap_or_default();
             for open in saved["open"].as_array().into_iter().flatten().take(MAX_SESSIONS) {
                 let folder = PathBuf::from(open["folder"].as_str().unwrap_or_default());
-                let id = open["conversation"].as_str().filter(|id| id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+                let id = open["conversation"].as_str().filter(|id| is_id(id));
                 if folder.is_absolute() && folder.is_dir() {
                     self.next += 1;
-                    self.list.push(Session::new(self.next, folder, id.filter(|id| id.len() == 36).map(str::to_owned)));
+                    self.list.push(Session::new(self.next, folder, id.map(str::to_owned)));
                 }
             }
             self.used = saved["used"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(PathBuf::from)).collect();
@@ -595,7 +697,7 @@ impl Sessions {
         let tx = self.tx.clone();
         let Some(session) = self.list.get_mut(self.active) else { return Err("Choose a folder first.") };
         if session.process.is_none() {
-            let program = claude().ok_or("Claude Code is not installed.")?;
+            let program = self.plugin.clone().ok_or("Install the Claude Code plugin first.")?;
             self.next += 1;
             let started = Process::start(&program, session.key, self.next, &session.folder, session.conversation.as_deref(), &tx);
             session.process = Some(started.map_err(|_| "Claude Code could not start.")?);
@@ -663,12 +765,16 @@ impl Sessions {
 
     /// Handles a message. `seen` is whether the open session is on screen.
     pub fn receive(&mut self, (key, run, event): Message, seen: bool) {
-        if let Event::Folders(folders) = event {
-            self.known = folders;
-            return;
+        match event {
+            Event::Folders(folders) => return self.known = folders,
+            Event::Chats(chats) => return self.chats = Some(chats),
+            _ => {}
         }
         let active = self.current().map(|s| s.key);
         let Some(session) = self.list.iter_mut().find(|s| s.key == key) else { return };
+        if matches!(event, Event::Earlier(_)) {
+            return session.event(event);
+        }
         if session.process.as_ref().is_none_or(|p| p.run != run) {
             return;
         }
@@ -772,6 +878,31 @@ pub(super) fn matching(typed: &str, known: &[PathBuf]) -> Vec<PathBuf> {
     }
     fits.truncate(50);
     fits
+}
+
+/// Chats whose title or folder has all the typed words.
+pub(super) fn matching_chats(typed: &str, chats: &[Chat]) -> Vec<Chat> {
+    let typed = typed.to_lowercase();
+    let fits = |c: &&Chat| {
+        let text = format!("{} {}", c.title, short(&c.folder)).to_lowercase();
+        typed.split_whitespace().all(|w| text.contains(w))
+    };
+    chats.iter().filter(fits).cloned().collect()
+}
+
+/// "5 min ago", "yesterday" or a date.
+pub(super) fn ago(time: i64) -> String {
+    let now = chrono::Local::now();
+    let Some(then) = chrono::DateTime::from_timestamp(time, 0).map(|t| t.with_timezone(&chrono::Local)) else { return String::new() };
+    let minutes = (now - then).num_minutes();
+    match (now.date_naive() - then.date_naive()).num_days() {
+        _ if minutes < 1 => "just now".into(),
+        _ if minutes < 60 => format!("{minutes} min ago"),
+        0 => format!("{} h ago", minutes / 60),
+        1 => "yesterday".into(),
+        days @ 2..7 => format!("{days} days ago"),
+        _ => then.format("%-d %b %Y").to_string(),
+    }
 }
 
 /// Reads "open Claude Code" or "start claude code in aether". Gives the folder's name, if any.
@@ -905,7 +1036,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ferron-claude-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("claude");
-        std::fs::write(&program, "#!/bin/sh\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"'$PWD'\"}'\nread line\necho \"$line\" > got\necho '{\"type\":\"result\",\"subtype\":\"success\"}'\nread line || echo bye >&2\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"'$PWD'\"}'\nread line\necho \"$line\" > first\nread line\necho \"$line\" > got\necho '{\"type\":\"result\",\"subtype\":\"success\"}'\nread line || echo bye >&2\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (tx, rx) = channel::channel();
         let process = (0..20).find_map(|_| {
@@ -924,8 +1055,30 @@ mod tests {
         assert_eq!(next(), (5, 9, Event::Done(None)));
         process.end();
         assert_eq!(next(), (5, 9, Event::Exit("bye".into())));
+        let first: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("first")).unwrap()).unwrap();
+        assert_eq!((&first["action"], &first["fields"]["folder"]), (&json!("session"), &json!(dir)));
         assert_eq!(std::fs::read_to_string(dir.join("got")).unwrap().trim(), r#"{"hello":"you"}"#);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn continues_earlier_chats() {
+        let mut all = Sessions::test();
+        let chat = |n: u8, title: &str| Chat { id: format!("0a1b2c3d-0000-4000-8000-00000000000{n}"), folder: std::env::temp_dir(), title: title.into(), time: 0 };
+        let (a, b) = (chat(1, "Fix the build"), chat(2, "Write docs"));
+        assert_eq!(matching_chats("BUILD fix", &[a.clone(), b.clone()]), std::slice::from_ref(&a));
+        all.resume(&a).unwrap();
+        all.resume(&b).unwrap();
+        all.resume(&a).unwrap();
+        assert_eq!((all.list.len(), all.active), (2, 0), "a chat has one tab");
+        assert!(all.list[0].loading() && !all.list[0].working);
+        // The user can write before the earlier messages are there.
+        all.list[0].push(Block::User("new".into()));
+        let old = json!([{"type": "user", "text": "old\u{202e}"}, {"type": "text", "text": "answer"}, {"type": "tool", "name": "Bash", "input": {"command": "ls"}}, {"type": "other"}]);
+        all.receive((all.list[0].key, 0, Event::Earlier(old.as_array().cloned())), true);
+        assert!(!all.list[0].loading());
+        assert!(matches!(all.list[0].blocks.as_slice(), [Block::User(a), Block::Text(_), Block::Tool(_, d), Block::User(b)] if a == "old" && d == "ls" && b == "new"));
+        assert!(ago(0).ends_with("1970") && ago(chrono::Utc::now().timestamp() - 300) == "5 min ago");
     }
 
     #[test]

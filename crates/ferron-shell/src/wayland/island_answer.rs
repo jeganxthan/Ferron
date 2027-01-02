@@ -88,6 +88,7 @@ pub(super) struct Layout {
     height: f32,
     /// Space below the last row that is not part of `height`.
     tail: f32,
+    width: i32,
     /// The height of the visible part, if it is not the usual one.
     pub limit: Option<f32>,
 }
@@ -106,8 +107,8 @@ impl Layout {
     }
 
     /// An empty conversation that grows at its end.
-    pub fn transcript() -> Self {
-        Self { height: PAD, tail: 16., ..Self::default() }
+    pub fn transcript(width: i32) -> Self {
+        Self { height: PAD, tail: 16., width, ..Self::default() }
     }
 
     pub fn mark(&self) -> Mark {
@@ -122,7 +123,7 @@ impl Layout {
 
     /// Adds formatted text below the rest.
     pub fn markdown(&mut self, fonts: &mut Fonts, text: &str) {
-        let part = layout(fonts, text, TEXT_WIDTH);
+        let part = layout(fonts, text, self.width);
         if part.rows.is_empty() {
             return;
         }
@@ -141,7 +142,7 @@ impl Layout {
         let mut marker = marker.map(str::to_owned);
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let chars: Vec<_> = line.trim_end().chars().map(|c| (style, if c == '\t' { ' ' } else { c })).collect();
-            self.wrap(fonts, &chars, Row { px, marker: marker.take(), indent, ..Row::default() }, TEXT_WIDTH);
+            self.wrap(fonts, &chars, Row { px, marker: marker.take(), indent, ..Row::default() }, self.width);
         }
     }
 
@@ -152,7 +153,7 @@ impl Layout {
         let used = fonts.measure(12, &name).0 + 10;
         let gap = fonts.measure_styled(Face::Mono, 12, " ").0;
         // Mono letters are wider than the ones that `shorten` measures.
-        let room = ((TEXT_WIDTH - 16 - used) / gap.max(1)).max(1) as usize;
+        let room = ((self.width - 16 - used) / gap.max(1)).max(1) as usize;
         let mut detail: String = detail.to_owned();
         if detail.chars().count() > room {
             detail = detail.chars().take(room - 1).chain(['…']).collect();
@@ -162,7 +163,7 @@ impl Layout {
     }
 
     pub fn code(&mut self, fonts: &mut Fonts, label: &str, code: &str) {
-        self.card(fonts, label, code, TEXT_WIDTH);
+        self.card(fonts, label, code, self.width);
     }
 
     pub fn hidden(&self) -> f32 {
@@ -176,7 +177,7 @@ impl Layout {
 
     /// Returns the card whose Copy button is at this point of the surface.
     pub fn copy_at(&self, scroll: f32, offset: f32, (x, y): (f64, f64)) -> Option<usize> {
-        let right = (WIDTH as f32 + OPEN_WIDTH) / 2. - SIDE;
+        let right = (WIDTH + self.width) as f32 / 2.;
         let (x, y) = (x as f32, y as f32 - offset);
         if !(right - COPY_WIDTH..right).contains(&x) || !(0.0..self.view()).contains(&y) {
             return None;
@@ -364,7 +365,7 @@ fn styled(text: &str, title: bool) -> Vec<(Style, char)> {
 }
 
 pub(super) fn layout(fonts: &mut Fonts, text: &str, width: i32) -> Layout {
-    let mut out = Layout { height: PAD, ..Layout::default() };
+    let mut out = Layout { height: PAD, width, ..Layout::default() };
     let text = text.replace(INLINE, "");
     let mut prose = String::new();
     let mut rest = text.trim();
@@ -454,7 +455,7 @@ pub(super) fn draw(
     let cv = &mut cv;
     let at = |v: f32| (v * s).round() as i32;
     let x0 = (left + SIDE * s).round() as i32;
-    let width = at(TEXT_WIDTH as f32);
+    let width = at(layout.width as f32);
     let top = |y: f32| ((y - state.scroll) * s).round() as i32;
     let white = |alpha: f32| Color::rgba(255, 255, 255, (255. * alpha * shown) as u8);
     let card_color = Color::rgba(24, 25, 30, (255. * shown) as u8);

@@ -34,6 +34,9 @@ pub struct Plugin {
     pub name: String,
     pub version: String,
     pub icon: String,
+    /// An SVG in the colors of the service.
+    #[serde(default)]
+    pub logo: String,
     pub description: String,
     pub hint: String,
     pub example: String,
@@ -57,6 +60,7 @@ impl Plugin {
             && !self.name.is_empty()
             && self.name.len() < 80
             && self.description.len() < 512
+            && self.logo.len() <= 16 * 1024
             && self.fields.len() <= 16
             && self
                 .fields
@@ -83,6 +87,11 @@ impl Plugin {
             return Err("Invalid plugin manifest.");
         }
         Ok(root()?.join("installed").join(format!("{}.json", self.id)))
+    }
+    /// Whether this is a later version. Checksums differ between builds of the same version.
+    pub fn newer_than(&self, other: &Self) -> bool {
+        let parts = |p: &Self| p.version.split('.').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>();
+        parts(self) > parts(other)
     }
     pub fn responds(&self, text: &str) -> bool {
         text.split_whitespace().any(|w| {

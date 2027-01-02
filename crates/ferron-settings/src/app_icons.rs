@@ -73,8 +73,14 @@ fn render(path: &Path) -> Option<Bitmap> {
         return None;
     }
     if path.extension()?.to_str()? == "svg" {
+        return svg(&fs::read(path).ok()?);
+    }
+    let img = image::open(path).ok()?.thumbnail(64, 64).into_rgba8();
+    Bitmap::from_rgba(img.width() as _, img.height() as _, img.into_raw())
+}
+pub fn svg(data: &[u8]) -> Option<Bitmap> {
         use resvg::{tiny_skia::*, usvg};
-        let tree = usvg::Tree::from_data(&fs::read(path).ok()?, &Default::default()).ok()?;
+        let tree = usvg::Tree::from_data(data, &Default::default()).ok()?;
         let mut pixels = Pixmap::new(64, 64)?;
         resvg::render(
             &tree,
@@ -90,8 +96,5 @@ fn render(path: &Path) -> Option<Bitmap> {
                 }
             }
         }
-        return Bitmap::from_rgba(64, 64, data);
-    }
-    let img = image::open(path).ok()?.thumbnail(64, 64).into_rgba8();
-    Bitmap::from_rgba(img.width() as _, img.height() as _, img.into_raw())
+        Bitmap::from_rgba(64, 64, data)
 }

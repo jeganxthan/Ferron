@@ -23,8 +23,8 @@ pub(super) mod sessions;
 #[path = "island_code.rs"]
 pub(super) mod code;
 
-const WIDTH: i32 = 560;
-const HEIGHT: i32 = 470;
+const WIDTH: i32 = 680;
+const HEIGHT: i32 = 580;
 /// Matches the resting island drawn by the top bar.
 const REST: (f32, f32) = (120., 25.);
 const OPEN_WIDTH: f32 = 520.;
@@ -484,6 +484,7 @@ const POWER_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn power_click(x: f64, y: f64, elapsed: Duration) -> Option<bool> {
     if !(76.0..112.0).contains(&y) || elapsed >= POWER_TIMEOUT { return None; }
+    let x = x - (WIDTH as f64 - 560.) / 2.;
     if (58.0..272.0).contains(&x) { return Some(false); }
     if (288.0..502.0).contains(&x) && elapsed >= Duration::from_millis(600) {
         return Some(true);
@@ -544,9 +545,10 @@ enum Button {
     Volume,
 }
 
-fn button_at(x: f64, y: f64) -> Option<Button> {
-    let right = (WIDTH as f32 + OPEN_WIDTH) / 2.;
-    [(Button::Code, CODE), (Button::History, HISTORY), (Button::Mic, MIC), (Button::Volume, VOLUME)].into_iter().find_map(|(button, offset)| {
+/// `code` is whether Claude Code is installed. Without it there is no button for it.
+fn button_at(page: Page, code: bool, x: f64, y: f64) -> Option<Button> {
+    let right = (WIDTH as f32 + page.width()) / 2.;
+    [(Button::Code, CODE), (Button::History, HISTORY), (Button::Mic, MIC), (Button::Volume, VOLUME)].into_iter().filter(|(b, _)| code || *b != Button::Code).find_map(|(button, offset)| {
         let (dx, dy) = (x as f32 - (right - offset), y as f32 - INPUT_HEIGHT / 2.);
         (dx.abs() <= 20. && dy.abs() <= 20.).then_some(button)
     })
@@ -566,6 +568,8 @@ struct View {
     sound: f32,
     hover: [f32; 4],
     scroll: f32,
+    /// Claude Code is installed and has a button.
+    code: bool,
 }
 
 impl View {
@@ -583,6 +587,7 @@ impl View {
             sound: 0.,
             hover: [0.; 4],
             scroll: 0.,
+            code: false,
         }
     }
 }
@@ -610,7 +615,7 @@ impl Island {
             Page::Code => code.view(),
             _ => answer,
         };
-        (OPEN_WIDTH, self.page.top() + content)
+        (self.page.width(), self.page.top() + content)
     }
 
     fn show(&mut self, page: Page, answer: String) {
@@ -777,7 +782,12 @@ impl ShellApp {
         if show != Show::Voice {
             self.close_popup();
         }
+        if !power {
+            // Settings can add and remove the plugin at any time.
+            self.island_ai.code.sessions.find_plugin();
+        }
         if let Some(island) = self.island.as_mut() {
+            island.view.code = self.island_ai.code.sessions.plugin.is_some();
             let news = self.island_ai.code.sessions.notice().is_some_and(|n| n != sessions::Notice::Working);
             if island.closing && !power && island.page == Page::Code && !news {
                 // Claude Code goes on behind its own button and shortcut.
@@ -852,6 +862,7 @@ impl ShellApp {
             modifiers: Modifiers::default(),
             held: None,
         };
+        island.view.code = self.island_ai.code.sessions.plugin.is_some();
         // The voice alone needs no keyboard.
         island.closing = show == Show::Voice;
         island.focus(show != Show::Voice);
@@ -984,7 +995,7 @@ impl ShellApp {
         }
         match &event.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                island.hover = button_at(event.position.0, event.position.1);
+                island.hover = button_at(island.page, island.view.code, event.position.0, event.position.1);
                 island.pointer = Some(event.position);
             }
             PointerEventKind::Leave { .. } => {
@@ -1016,7 +1027,7 @@ impl ShellApp {
                     return true;
                 }
                 let voice = &mut self.island_ai.voice;
-                match button_at(event.position.0, event.position.1) {
+                match button_at(island.page, island.view.code, event.position.0, event.position.1) {
                     Some(Button::Code) => {
                         if island.page == Page::Code {
                             self.leave_code();
@@ -1434,16 +1445,17 @@ fn draw_power(cv: &mut Canvas<'_>, fonts: &mut Fonts, view: &View, power: Power,
     body(cv, WIDTH as f32 * s / 2., view.width.value * s, h * s, 25. * s);
     if h < 114. || view.width.value < 485. { return; }
     let at = |n: f32| (n*s).round() as i32;
+    let center = WIDTH as f32 / 2.;
     let mut text = |cv: &mut Canvas<'_>, x: f32, y: f32, size: f32, label: &str, color| {
         let px = at(size) as u16;
         let left = at(x) - fonts.measure(px, label).0/2;
         fonts.draw(cv, left, at(y), px, color, label);
     };
     let white = Color::rgba(255,255,255,255);
-    text(cv, 280., 30., 18., &format!("{} this computer?", power.label()), white);
+    text(cv, center, 30., 18., &format!("{} this computer?", power.label()), white);
     let left = POWER_TIMEOUT.as_secs().saturating_sub(elapsed.as_secs());
-    text(cv, 280., 54., 14., &format!("Save your work first. Cancels in {left}s."), Color::rgba(185,185,194,255));
-    for (x, label, color) in [(58., "Cancel", Color::rgba(54,54,60,255)), (288., power.label(), Color::rgba(205,48,57,255))] {
+    text(cv, center, 54., 14., &format!("Save your work first. Cancels in {left}s."), Color::rgba(185,185,194,255));
+    for (x, label, color) in [(center - 222., "Cancel", Color::rgba(54,54,60,255)), (center + 8., power.label(), Color::rgba(205,48,57,255))] {
         cv.fill_rounded_rect(Rect::new(at(x), at(76.), at(214.), at(36.)), 18.*s, color);
         text(cv, x+107., 99., 15., label, white);
     }
@@ -1484,7 +1496,8 @@ fn draw(
     let px = (16. * s).round().clamp(8., 256.) as u16;
     // The text follows the blob and slides into place.
     let x = (left + (TEXT_X + 14. * (1. - shown)) * s).round() as i32;
-    let width = ((edge - INPUT_RIGHT * s) as i32 - x).max(0);
+    let buttons = if view.code { INPUT_RIGHT } else { INPUT_RIGHT - (CODE - HISTORY) };
+    let width = ((edge - buttons * s) as i32 - x).max(0);
     let baseline = (middle + fonts.cap_height(px) / 2.).round() as i32;
     let (text, caret) = visible(fonts, input, px, width);
     if text.is_empty() {
@@ -1522,6 +1535,9 @@ fn draw(
         (VOLUME, if sound { VOLUME_ICON } else { MUTED_ICON }, 0., view.hover[3]),
     ];
     for (i, (offset, icon, active, hover)) in icons.into_iter().enumerate() {
+        if i == 0 && !view.code {
+            continue;
+        }
         let on = match i {
             0 => f32::from(earlier.page == Page::Code),
             1 => f32::from(matches!(earlier.page, Page::List | Page::Entry(_))),
@@ -1642,7 +1658,7 @@ mod tests {
 
     #[test]
     fn springs_open_and_close_without_jumps() {
-        for (from, to, bouncy) in [(120., 520., true), (520., 120., false)] {
+        for (from, to, bouncy) in [(120., 520., true), (520., 620., true), (120., 620., true), (620., 120., false)] {
             for dt in [1. / 144., 1. / 60., 0.05] {
                 let mut spring = Spring { value: from, velocity: 0. };
                 let mut time = 0.;
@@ -1726,16 +1742,20 @@ mod tests {
 
     #[test]
     fn power_needs_explicit_timely_click() {
-        assert_eq!(power_click(400., 90., Duration::ZERO), None);
-        assert_eq!(power_click(400., 90., POWER_TIMEOUT), None);
-        assert_eq!(power_click(400., 30., Duration::from_secs(1)), None);
-        assert_eq!(power_click(160., 90., Duration::from_secs(1)), Some(false));
-        assert_eq!(power_click(400., 90., Duration::from_secs(1)), Some(true));
+        assert_eq!(power_click(WIDTH as f64 / 2. + 120., 90., Duration::ZERO), None);
+        assert_eq!(power_click(WIDTH as f64 / 2. + 120., 90., POWER_TIMEOUT), None);
+        assert_eq!(power_click(WIDTH as f64 / 2. + 120., 30., Duration::from_secs(1)), None);
+        assert_eq!(power_click(WIDTH as f64 / 2. - 120., 90., Duration::from_secs(1)), Some(false));
+        assert_eq!(power_click(WIDTH as f64 / 2. + 120., 90., Duration::from_secs(1)), Some(true));
     }
     #[test]
     fn buttons_have_their_own_targets() {
         let right = (WIDTH as f32 + OPEN_WIDTH) as f64 / 2.;
         let middle = INPUT_HEIGHT as f64 / 2.;
+        let wide = (WIDTH as f32 + code::CODE_WIDTH) as f64 / 2.;
+        assert_eq!(super::button_at(Page::Code, true, wide - VOLUME as f64, middle), Some(Button::Volume));
+        assert_eq!(super::button_at(Page::Answer, false, right - CODE as f64, middle), None);
+        let button_at = |x, y| super::button_at(Page::Answer, true, x, y);
         assert_eq!(button_at(right - CODE as f64, middle), Some(Button::Code));
         assert_eq!(button_at(right - HISTORY as f64, middle), Some(Button::History));
         assert_eq!(button_at(right - MIC as f64, middle), Some(Button::Mic));
