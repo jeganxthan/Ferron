@@ -3,6 +3,10 @@
 mod navigation;
 #[path = "operations.rs"]
 mod operations;
+#[path = "memory.rs"]
+mod memory;
+#[path = "terminal.rs"]
+mod terminal;
 #[path = "plan.rs"]
 pub(crate) mod plan;
 #[path="window_names.rs"]
@@ -40,6 +44,14 @@ fn tab_name(asked: u8, got: u8) -> String {
 #[derive(Default)]
 struct Chat {
     pending_close: Option<navigation::Pending>,
+    pending_run: Option<terminal::Pending>,
+    /// What "3", "no, I mean" and other short follow-ups refer to.
+    topic: memory::Topic,
+    /// The last answer came from the web or the model, so a short text can go on with it.
+    talking: bool,
+    last_folder: Option<std::path::PathBuf>,
+    /// Uses the name from Settings. Off in tests.
+    polite: bool,
     started: Vec<Started>,
     /// The newest launch. Its window is looked up when "it" is used.
     recent: Option<Started>,
@@ -107,23 +119,12 @@ pub(crate) fn describe(action: &Action, ws:&[Target], apps:&[ferron_ai::App]) ->
         Brightness { percent } => format!("set brightness to {percent}%"),
     }
 }
-// Only clear conversational turns may cross the provider boundary.
-// Ambiguous commands stay local even when the user phrases them as questions.
-fn conversational(cmd: &str) -> bool {
-    let words: Vec<_> = cmd
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-    // These are technical terms, even though they include command keywords.
-    if matches!(
-        cmd.trim_end_matches('?'),
-        "what is a window manager" | "what is open source" | "what is a desktop environment"
-    ) {
-        return true;
-    }
-    if words.iter().any(|w| {
+/// Words that can be meant for the desktop.
+fn commandish(cmd: &str) -> bool {
+    let mut words = cmd.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    words.any(|w| {
         matches!(
-            *w,
+            w,
             "open"
                 | "launch"
                 | "start"
@@ -174,7 +175,24 @@ fn conversational(cmd: &str) -> bool {
                 | "turn"
                 | "apps"
         )
-    }) {
+    })
+}
+
+// Only clear conversational turns may cross the provider boundary.
+// Ambiguous commands stay local even when the user phrases them as questions.
+fn conversational(cmd: &str) -> bool {
+    let words: Vec<_> = cmd
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    // These are technical terms, even though they include command keywords.
+    if matches!(
+        cmd.trim_end_matches('?'),
+        "what is a window manager" | "what is open source" | "what is a desktop environment"
+    ) {
+        return true;
+    }
+    if commandish(cmd) {
         return false;
     }
     matches!(
@@ -237,6 +255,13 @@ impl Chat {
     /// Runs the commands that are already clear in an unfinished text.
     fn live(&mut self, d: &mut impl Desktop, text: &str, idle: bool) -> Result<Live> {
         let mut live = Live::default();
+        if self.pending_run.is_some() {
+            return Ok(live);
+        }
+        if self.choices.is_empty() && self.topic.repeat(text).is_some() {
+            live.complete = idle;
+            return Ok(live);
+        }
         if operations::defer(text) {
             // Nothing runs early here, but a clear plan needs no Enter.
             return if idle && operations::parse(text).is_none() { self.planned(d, text) } else { Ok(live) };
@@ -260,7 +285,7 @@ impl Chat {
             {
                 // These run with the finished text.
                 waiting = true;
-                if idle && plan::compile(d, &apps, &clauses[..=i]).is_ok() {
+                if idle && plan::compile(self, d, &apps, &clauses[..=i]).is_ok() {
                     continue;
                 }
                 return Ok(live);
@@ -376,7 +401,9 @@ impl Chat {
                 self.last = None;
                 self.recent = None;
                 let label = tab_name(*tab, got);
-                let label = if clause.iter().any(|w|w=="tab"){label}else{label.replace("tab","workspace")};
+                let said = if clause.iter().any(|w|w=="tab"){"tab"}else{"workspace"};
+                let label = label.replace("tab",said);
+                self.topic = memory::Topic::number(format!("go to {said} {{}}"), got);
                 Ok(format!("Switched to {label}."))
             }
             Command::Move { it, tab } => {
@@ -387,6 +414,7 @@ impl Chat {
                 let id = if *it { self.last.or(focused) } else { focused }.ok_or("No focused window.")?;
                 let got = move_to(d, id, *tab)?;
                 self.last = Some(id);
+                self.topic = memory::Topic::number("move it to tab {}", got);
                 Ok(format!("Moved the window to {}.", tab_name(*tab, got)))
             }
             Command::Window(_) => self.turn(d, &clause.join(" ")),
@@ -395,6 +423,75 @@ impl Chat {
 
     /// Answers a finished text. Commands that already ran are not repeated.
     fn answer(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
+        let before = std::mem::take(&mut self.topic);
+        self.talking = matches!(before, memory::Topic::Search(_) | memory::Topic::Talk);
+        let waits = self.pending_scan.is_some() || self.pending_close.is_some() || self.pending_run.is_some();
+        // Corrections such as "no, I mean the language".
+        if !waits && self.choices.is_empty() && let memory::Topic::Search(last) = &before {
+            match memory::correction(text, last) {
+                Some(memory::Correction::Search(query)) => return self.search(&query, true),
+                Some(memory::Correction::Unclear) => {
+                    self.topic = before;
+                    return Ok(format!("{} What should I search for instead?", self.sorry()));
+                }
+                None => {}
+            }
+        }
+        let again = before.repeat(text).filter(|_| !waits && self.choices.is_empty());
+        // Commands that ran while the text was coming have set their topic already.
+        let early = !self.started.is_empty();
+        let result = self.respond(d, again.as_deref().unwrap_or(text));
+        if self.topic == memory::Topic::None && (early || result.is_err()) {
+            self.topic = before;
+        }
+        result
+    }
+
+    /// What to call the user: the name from this chat, or the one from Settings.
+    fn called(&self) -> String {
+        match &self.name {
+            Some(name) => name.clone(),
+            None if self.polite => crate::persona::read().name(),
+            None => String::new(),
+        }
+    }
+
+    fn sorry(&self) -> String {
+        match self.called() {
+            name if name.is_empty() => "Sorry.".into(),
+            name => format!("Sorry, {name}."),
+        }
+    }
+
+    fn search(&mut self, query: &str, corrected: bool) -> Result<String> {
+        self.topic = memory::Topic::Search(query.into());
+        let results = crate::search::search(query);
+        if let Ok(results) = &results {
+            self.conversation.note_search(query, results);
+        }
+        if !corrected {
+            return results;
+        }
+        Ok(format!("{} I'll search for “{query}”.\n{}", self.sorry(), results.unwrap_or_else(|e| e)))
+    }
+
+    fn ask(&mut self, text: &str) -> Result<String> {
+        self.topic = memory::Topic::Talk;
+        self.conversation.ask(text)
+    }
+
+    /// The final wording of an answer.
+    fn reply(&mut self, d: &mut impl Desktop, text: &str) -> String {
+        let reply = self.answer(d, text).unwrap_or_else(|e| e);
+        if self.polite { crate::persona::address(&reply, &self.called()) } else { reply }
+    }
+
+    fn respond(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
+        if self.pending_scan.is_none() && self.pending_close.is_none() && let Some(reply) = self.terminal(d, text) {
+            self.started.clear();
+            self.choices.clear();
+            return reply;
+        }
         if self.pending_scan.is_none() && let Some(reply) = self.navigation(d, text) {
             self.started.clear();
             self.choices.clear();
@@ -430,7 +527,7 @@ impl Chat {
         let apps = if clauses.is_empty() || self.pending_scan.is_some() { Vec::new() } else { d.apps()? };
         let clauses = plan::expand(&apps, clauses);
         if clauses.len() > 1 || clauses.first().is_some_and(|c| plan::later(&c.join(" "))) {
-            match plan::compile(d, &apps, &clauses) {
+            match plan::compile(self, d, &apps, &clauses) {
                 Ok(steps) => {
                     self.pending_scan = None;
                     let reply = self.run_plan(d, &steps, &clauses);
@@ -513,7 +610,7 @@ impl Chat {
             return Ok(format!("{answer}\n[1] {url}"));
         }
         if let Some(query) = crate::search::query(text) {
-            return crate::search::search(query);
+            return self.search(query, false);
         }
         let normalized = text
             .split_whitespace()
@@ -581,6 +678,8 @@ impl Chat {
                 self.last = None;
                 self.recent = None;
                 self.conversation = Default::default();
+                self.topic = memory::Topic::None;
+                self.last_folder = None;
                 return Ok("Cleared this session's conversation and window reference.".into());
             }
             "windows"
@@ -646,7 +745,7 @@ impl Chat {
             }
         }
         if conversational(greeting) && window_names::focus_query(phrase).is_none() {
-            return self.conversation.ask(text);
+            return self.ask(text);
         }
         if legacy {
             return Ok("I kept that local. Type the desktop command directly to use it.".into());
@@ -660,6 +759,13 @@ impl Chat {
         };
         if phrase.split(' ').any(|word| word == "it") {
             self.find_last(d)?;
+        }
+        // "And in python?" or "make it shorter" continue an answer. Anything that could be meant
+        // for the desktop stays on this computer.
+        if self.talking && !legacy && !commandish(greeting) && !operations::defer(text)
+            && (phrase.starts_with("make it ") || !preview::looks_like_command(phrase))
+        {
+            return self.ask(text);
         }
         let action = if let Some(a) = follow_up(phrase, self.last)? {
             a
@@ -756,7 +862,7 @@ impl Chat {
 }
 
 pub fn run() -> io::Result<()> {
-    let mut chat = Chat::default();
+    let mut chat = Chat { polite: true, ..Default::default() };
     let mut desktop = Ferron::default();
     let mut lines = io::stdin().lock().lines();
     println!("Ferron: Hi! Desktop commands run locally. Type help for examples.");
@@ -779,7 +885,7 @@ pub fn run() -> io::Result<()> {
         ) {
             break;
         }
-        let reply = chat.answer(&mut desktop, text).unwrap_or_else(|e| e);
+        let reply = chat.reply(&mut desktop, text);
         println!(
             "Ferron: {}",
             reply.replace(|c: char| c.is_control() && c != '\n', " ")
@@ -792,11 +898,11 @@ pub fn run() -> io::Result<()> {
 /// `{"live": TEXT, "idle": BOOL}` is an unfinished text and is answered with a `Live` object.
 /// It never leaves this computer.
 pub fn serve() -> io::Result<()> {
-    serve_lines(&mut Ferron::default(), io::stdin().lock(), io::stdout())
+    let chat = Chat { polite: true, ..Default::default() };
+    serve_lines(chat, &mut Ferron::default(), io::stdin().lock(), io::stdout())
 }
 
-fn serve_lines(d: &mut impl Desktop, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut chat = Chat::default();
+fn serve_lines(mut chat: Chat, d: &mut impl Desktop, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     for line in input.lines() {
         let request: serde_json::Value = serde_json::from_str(&line?).unwrap_or_default();
         if let Some(text) = request["live"].as_str() {
@@ -808,7 +914,7 @@ fn serve_lines(d: &mut impl Desktop, input: impl BufRead, mut output: impl Write
             continue;
         }
         let reply = match request.as_str() {
-            Some(text) => chat.answer(d, text.trim()).unwrap_or_else(|e| e),
+            Some(text) => chat.reply(d, text.trim()),
             None => "Invalid request.".into(),
         };
         let reply = reply.replace(|c: char| c.is_control() && c != '\n', " ");
@@ -884,7 +990,7 @@ mod tests {
     fn serve_answers_each_line_and_remembers() {
         let input = b"\"call me sam\"\nnot json\n\"who am i?\"\n\"help\"\n";
         let mut output = Vec::new();
-        serve_lines(&mut Ferron::default(), &input[..], &mut output).unwrap();
+        serve_lines(Chat::default(), &mut Ferron::default(), &input[..], &mut output).unwrap();
         let replies: Vec<String> = String::from_utf8(output)
             .unwrap()
             .lines()
@@ -931,6 +1037,14 @@ mod tests {
                 .map(|(name, flag, word)| ferron_ai::SettingsPage {
                     name: name.into(), flag: flag.into(), names: vec![flag[2..].into()], keywords: vec![word.into()],
                 }).into())
+        }
+        fn folders(&mut self, name: &str) -> Vec<std::path::PathBuf> {
+            if name.eq_ignore_ascii_case("jsip") { vec!["/work/jsip".into()] } else { Vec::new() }
+        }
+        fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
+            self.launch(app)?;
+            *self.events.last_mut().unwrap() = format!("terminal {} {}", folder.display(), command.unwrap_or("-"));
+            Ok(())
         }
         fn projects(&mut self) -> Vec<ferron_ai::Project> {
             [("aether", true), ("site", false)]
@@ -1116,7 +1230,7 @@ mod tests {
     fn live_lines_get_objects() {
         let input = b"{\"live\":\"open vscode\"}\n\"open vscode\"\n";
         let (mut output, mut d) = (Vec::new(), Fake::default());
-        serve_lines(&mut d, &input[..], &mut output).unwrap();
+        serve_lines(Chat::default(), &mut d, &input[..], &mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         let lines: Vec<_> = output.lines().collect();
         assert_eq!(lines[0], r#"{"status":"Opening Visual Studio Code…","complete":false}"#);
@@ -1134,10 +1248,47 @@ mod tests {
         assert_eq!(d.events, ["--topbar","--topbar","--topbar","--sound"]);
     }
 
+    #[test]
+    fn a_number_goes_on_with_the_last_command() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        // The same way as in the island: first while typing, then the finished text.
+        assert!(chat.live(&mut d, "go to workspace 2", true).unwrap().complete);
+        assert_eq!(chat.answer(&mut d, "go to workspace 2").unwrap(), "Switched to workspace 2.");
+        assert!(chat.live(&mut d, "1", true).unwrap().complete);
+        assert_eq!(chat.answer(&mut d, "1").unwrap(), "Switched to workspace 1.");
+        assert_eq!(chat.answer(&mut d, "next").unwrap(), "Switched to workspace 2.");
+        chat.answer(&mut d, "open firefox").unwrap();
+        assert!(!chat.answer(&mut d, "1").is_ok_and(|r| r.contains("workspace")));
+    }
+
+    #[test]
+    fn opens_a_terminal_in_a_folder_and_runs_a_command() {
+        let (mut chat, mut d) = (Chat::default(), Fake::default());
+        assert!(chat.answer(&mut d, "open terminal in path jsip and run this command").unwrap().starts_with("Which command"));
+        assert_eq!(chat.live(&mut d, "npm start", true).unwrap(), Live::default());
+        chat.answer(&mut d, "npm start").unwrap();
+        chat.answer(&mut d, "Open terminal in JSIP and run cargo run --bin MyApp.").unwrap();
+        assert_eq!(d.events, ["terminal /work/jsip npm start", "terminal /work/jsip cargo run --bin MyApp"]);
+        d.events.clear();
+        assert!(chat.answer(&mut d, "open terminal in there and run rm -rf build").unwrap().ends_with("Say yes or cancel."));
+        chat.answer(&mut d, "cancel").unwrap();
+        assert!(d.events.is_empty());
+        chat.answer(&mut d, "open terminal in jsip and run rm -rf build").unwrap();
+        chat.answer(&mut d, "open firefox").unwrap();
+        // The question is gone after another command.
+        let _ = chat.answer(&mut d, "yes");
+        assert_eq!(d.events, ["open org.mozilla.firefox.desktop"]);
+        d.events.clear();
+        let reply = chat.answer(&mut d, "open terminal in jsip and split with firefox").unwrap();
+        assert_eq!(steps(&d), ["terminal /work/jsip -"], "{reply}");
+        assert!(reply.contains("side by side"), "{reply}");
+        assert!(chat.answer(&mut d, "open terminal in music").unwrap_err().contains("couldn't find"));
+    }
+
     /// The steps that matter, without the layout details of a split.
     fn steps(d: &Fake) -> Vec<&str> {
         d.events.iter().map(String::as_str)
-            .filter(|e| ["open", "new", "folder", "--", "minimize", "close"].iter().any(|p| e.starts_with(p))).collect()
+            .filter(|e| ["open", "new", "folder", "terminal", "--", "minimize", "close"].iter().any(|p| e.starts_with(p))).collect()
     }
 
     #[test]

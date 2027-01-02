@@ -1,5 +1,9 @@
 #[path = "../../../os/ferron-ai/src/config.rs"]
 mod ai_config;
+use ai_config as config;
+#[path = "../../../os/ferron-ai/src/persona.rs"]
+mod persona;
+mod ai_persona;
 mod ai;
 mod ai_plugins;
 #[path="../../../os/ferron-ai/src/plugin_catalog.rs"]

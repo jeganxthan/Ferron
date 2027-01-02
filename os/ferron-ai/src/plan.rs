@@ -1,7 +1,7 @@
 //! Turns a sentence with several commands into typed steps. Every step is understood and
 //! checked before the first one runs, and the plan stops at the first step that fails.
 //! No model is involved, and only the steps below can run.
-use super::{Chat, Command, Live, Started, live, matches_app, navigation, tab_name, window_names};
+use super::{Chat, Command, Live, Started, live, matches_app, navigation, tab_name, terminal, window_names};
 use crate::harness;
 use ferron_ai::{Action, App, Desktop, Project, Result, SettingsPage, Target};
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ pub(super) enum Step {
     Joined,
     Page(SettingsPage),
     Project { project: Project, app: String, app_name: String, tab: Option<u8> },
+    /// A terminal in a folder.
+    Terminal { folder: std::path::PathBuf, app: String, app_name: String },
     /// Two apps side by side. Without `left` it is the window of the step before.
     /// `swap` puts the second app on the left.
     Split { left: Option<(String, String)>, right: (String, String), swap: bool },
@@ -118,7 +120,10 @@ pub(super) fn is_project(phrase: &str) -> bool {
 
 /// Commands that must not run while the sentence is still coming.
 pub(super) fn later(phrase: &str) -> bool {
-    navigation::defer(phrase) || project(phrase).is_some() || split(phrase).is_some()
+    navigation::defer(phrase)
+        || project(phrase).is_some()
+        || split(phrase).is_some()
+        || terminal::parse(phrase).is_some()
 }
 
 /// "Open vs code and terminal" opens two apps, unless one app has that name.
@@ -127,6 +132,7 @@ pub(super) fn expand(apps: &[App], clauses: Vec<Vec<String>>) -> Vec<Vec<String>
     for clause in clauses {
         let known = |c: &[String]| {
             project(&c.join(" ")).is_some()
+                || terminal::parse(&c.join(" ")).is_some()
                 || matches!(live::parse(apps, c), Some(Command::Open(open)) if open.complete)
         };
         let opens = matches!(clause[0].as_str(), "open" | "launch" | "start" | "run");
@@ -164,7 +170,7 @@ fn is_editor(app: &App) -> bool {
     app.categories.iter().any(|c| matches!(c.as_str(), "IDE" | "TextEditor"))
 }
 
-fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
+pub(super) fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
     if all.is_empty() {
         return Err("I couldn't find a project folder in your home folder.".into());
     }
@@ -207,16 +213,27 @@ fn find_project(all: Vec<Project>, name: &str) -> Result<Project> {
     Err(format!("I couldn't find a project named “{name}”. I found {}.", list(&mut all.iter())))
 }
 
-fn step(d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &[String], before: &[Step]) -> Result<Step> {
+fn step(chat: &Chat, d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &[String], before: &[Step]) -> Result<Step> {
     // The apps that the steps before open, the newest one last.
     let opened: Vec<(String, String)> = before
         .iter()
         .filter_map(|s| match s {
             Step::Run(Command::Open(open)) => Some((open.id.clone(), open.name.clone())),
-            Step::Project { app, app_name, .. } => Some((app.clone(), app_name.clone())),
+            Step::Project { app, app_name, .. } | Step::Terminal { app, app_name, .. } => Some((app.clone(), app_name.clone())),
             _ => None,
         })
         .collect();
+    if let Some(ask) = terminal::parse(phrase) {
+        if ask.run != terminal::Run::Nothing {
+            return Err("Please ask for a command in a terminal on its own.".into());
+        }
+        let folder = chat.folder(d, ask.folder.as_deref())?;
+        let (app, app_name) = app(apps, "terminal")?;
+        return Ok(Step::Terminal { folder, app, app_name });
+    }
+    if phrase.starts_with("run ") && matches!(before.last(), Some(Step::Terminal { .. })) {
+        return Err("Please ask for a command in a terminal on its own.".into());
+    }
     if let Some(ask) = project(phrase) {
         let (id, app_name) = match &ask.app {
             Some(name) => app(apps, name)?,
@@ -285,6 +302,7 @@ fn step(d: &mut impl Desktop, apps: &[App], phrase: &str, clause: &[String], bef
 
 /// Checks every step. An error comes with the position of its step.
 pub(super) fn compile(
+    chat: &Chat,
     d: &mut impl Desktop,
     apps: &[App],
     clauses: &[Vec<String>],
@@ -292,7 +310,7 @@ pub(super) fn compile(
     let mut steps = Vec::new();
     for (i, clause) in clauses.iter().enumerate() {
         let phrase = clause.join(" ");
-        let next = step(d, apps, &phrase, clause, &steps).map_err(|e| (i, e))?;
+        let next = step(chat, d, apps, &phrase, clause, &steps).map_err(|e| (i, e))?;
         if matches!(next, Step::Close(_)) && i + 1 < clauses.len() {
             return Err((i, "Closing needs your yes, so it must be the last step.".into()));
         }
@@ -313,7 +331,7 @@ pub(crate) fn preview(d: &mut impl Desktop, text: &str) -> Result<serde_json::Va
     if clauses.is_empty() {
         return Err("That doesn't start with a command.".into());
     }
-    let steps = compile(d, &apps, &clauses)
+    let steps = compile(&Chat::default(), d, &apps, &clauses)
         .map_err(|(i, e)| format!("Step {}, “{}”: {e}", i + 1, clauses[i].join(" ")))?;
     let list: Vec<_> = steps
         .iter()
@@ -327,6 +345,7 @@ pub(crate) fn preview(d: &mut impl Desktop, text: &str) -> Result<serde_json::Va
             Step::Project { project, app_name, .. } => {
                 format!("Open {} in {app_name}", project.path.display())
             }
+            Step::Terminal { folder, .. } => format!("Open a terminal in {}", folder.display()),
             Step::Split { left, right, swap } => format!(
                 "Put {} to the {} of {}",
                 right.1, if *swap { "left" } else { "right" }, left.as_ref().map_or("that window", |l| l.1.as_str())
@@ -357,7 +376,7 @@ impl Chat {
         }
         let apps = d.apps()?;
         let clauses = expand(&apps, clauses);
-        live.complete = compile(d, &apps, &clauses).is_ok();
+        live.complete = compile(self, d, &apps, &clauses).is_ok();
         Ok(live)
     }
 
@@ -419,10 +438,12 @@ impl Chat {
             }
             Step::Page(page) => self.settings(d, page),
             Step::Close(query) => self.request_close(d, query),
+            Step::Terminal { folder, .. } => self.start_terminal(d, folder, None),
             Step::Phrase(phrase) => self.turn(d, phrase),
             Step::Project { project, app, app_name, tab } => {
                 let early = self.recent.take().filter(|s| s.key == *app);
                 let (started, here) = open_project(d, project, app, early)?;
+                self.last_folder = Some(project.path.clone());
                 let what = format!("{} in {app_name}", project.name);
                 self.last = None;
                 if last && tab.is_none() {

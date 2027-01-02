@@ -86,6 +86,14 @@ pub trait Desktop {
     fn projects(&mut self) -> Vec<Project> {
         Vec::new()
     }
+    /// Folders that fit a name. More than one means that the name is not clear.
+    fn folders(&mut self, _name: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    /// Opens a terminal in a folder. `command` must be the user's own words.
+    fn open_terminal(&mut self, _app: &str, _folder: &std::path::Path, _command: Option<&str>) -> Result<()> {
+        Err("Opening a terminal in a folder is unavailable.".into())
+    }
     /// Opens a folder in an app. `reuse` takes the window that the app just opened.
     fn open_folder(&mut self, _app: &str, _folder: &std::path::Path, _reuse: bool) -> Result<()> {
         Err("Opening folders is unavailable.".into())
@@ -143,6 +151,14 @@ impl Desktop for Ferron {
     }
     fn projects(&mut self) -> Vec<Project> {
         discovery::projects()
+    }
+    fn folders(&mut self, name: &str) -> Vec<std::path::PathBuf> {
+        discovery::folders(name)
+    }
+    fn open_terminal(&mut self, app: &str, folder: &std::path::Path, command: Option<&str>) -> Result<()> {
+        let mut args = vec!["--open-terminal".as_ref(), app.as_ref(), folder.as_os_str()];
+        args.extend(command.map(std::ffi::OsStr::new));
+        apps_helper(&args)
     }
     fn open_folder(&mut self, app: &str, folder: &std::path::Path, reuse: bool) -> Result<()> {
         let flag = if reuse { "--open-folder-here" } else { "--open-folder" };

@@ -23,6 +23,25 @@ pub(super) fn executable(app: &gio::AppInfo) -> Option<std::path::PathBuf> {
     command_program(app.commandline().as_deref())
 }
 
+/// The command is an argument of its own, so its quotes need no escaping.
+fn terminal_arguments(terminal: &Path, command: &str) -> Vec<String> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.ends_with("/bash") || s.ends_with("/zsh"))
+        .unwrap_or_else(|| "/bin/bash".into());
+    // Ctrl+C stops the command and not the terminal.
+    let script = r#"trap : INT; printf '$ %s\n' "$1"; eval "$1"; trap - INT; exec "$0" -i"#;
+    let flag = match terminal.file_name().and_then(|n| n.to_str()) {
+        Some("gnome-terminal" | "ptyxis" | "kgx") => Some("--"),
+        Some("foot" | "footclient" | "kitty") => None,
+        _ => Some("-e"),
+    };
+    flag.into_iter()
+        .chain([shell.as_str(), "-i", "-c", script, shell.as_str(), command])
+        .map(str::to_owned)
+        .collect()
+}
+
 fn command_program(command: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     gio::glib::shell_parse_argv(command?)
         .ok()?
@@ -172,6 +191,32 @@ impl ApplicationManager {
         Ok(())
     }
 
+    /// Open a terminal in a folder. The command runs in the user's shell, which stays open.
+    pub fn open_terminal(&self, desktop_id: &str, folder: &Path, command: Option<&str>) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(format!("Not a folder: {}", folder.display()));
+        }
+        let program = gio::AppInfo::all()
+            .into_iter()
+            .find(|app| app.id().as_deref() == Some(desktop_id) && app.should_show())
+            .and_then(|app| executable(&app))
+            .ok_or_else(|| format!("Application not found: {desktop_id}"))?;
+        // Terminals start in the folder that they are started from.
+        let mut child = Command::new(&program);
+        child.current_dir(folder).env("PWD", folder);
+        if let Some(command) = command {
+            child.args(terminal_arguments(&program, command));
+        }
+        child
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|error| format!("Failed to launch {desktop_id}: {error}"))
+    }
+
     /// Open a folder in an installed application. `here` replaces the folder of its
     /// active window, which only Visual Studio Code and its relatives can do.
     pub fn open_folder(&self, desktop_id: &str, folder: &Path, here: bool) -> Result<(), String> {
@@ -220,6 +265,20 @@ mod tests {
             command_program(Some(Path::new(r#""/opt/Test App/bin/app" %U"#))).as_deref(),
             Some(Path::new("/opt/Test App/bin/app"))
         );
+    }
+
+    #[test]
+    fn terminal_commands_keep_their_quotes() {
+        let args = terminal_arguments(Path::new("/usr/bin/alacritty"), "printf '%s|' \"a b\" 'c'");
+        assert_eq!(args[0], "-e");
+        // The last shell ends at once without input.
+        let out = std::process::Command::new(&args[1])
+            .args(&args[2..])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("a b|c|"));
+        assert_ne!(terminal_arguments(Path::new("foot"), "ls")[0], "-e");
     }
 
     #[test]

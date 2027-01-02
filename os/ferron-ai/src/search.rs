@@ -96,6 +96,60 @@ fn documents(hits: Vec<Hit>) -> Vec<String> {
         .collect()
 }
 
+fn fetch(client: &Client, url: Url, format: &str, q: &str) -> Result<Vec<Hit>, String> {
+    let response = client
+        .get(url)
+        .query(&[("format", format), ("q", q)])
+        .send()
+        .map_err(|_| "Could not reach the search service. Check your internet connection.")?;
+    if !response.status().is_success() {
+        return Err(format!("Search returned {}.", response.status()));
+    }
+    let mut body = String::new();
+    response
+        .take(2_000_000)
+        .read_to_string(&mut body)
+        .map_err(|_| "Could not read search results.")?;
+    Ok(if format == "json" {
+        #[derive(Deserialize)]
+        struct Page {
+            results: Vec<Hit>,
+        }
+        serde_json::from_str::<Page>(&body)
+            .map_err(|_| "Expected SearXNG JSON. Check that JSON output is enabled.")?
+            .results
+    } else {
+        rss(&body)?
+    })
+}
+
+/// Whether the first results leave out a word of the search. Bing answers "blood language"
+/// with pages about blood only.
+fn dropped(q: &str, hits: &[Hit]) -> Option<String> {
+    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    if !(2..=6).contains(&words.len()) || q.contains('"') {
+        return None;
+    }
+    let text: String = hits
+        .iter()
+        .take(3)
+        .map(|h| format!("{} {} {} ", h.title, h.url, h.content).to_lowercase())
+        .collect();
+    words
+        .into_iter()
+        .find(|w| w.len() > 3 && w.chars().all(char::is_alphanumeric) && !text.contains(w.trim_end_matches('s')))
+}
+
+/// The same search with the forgotten word made important.
+fn insist(q: &str, word: &str) -> String {
+    let lower = q.to_lowercase();
+    if matches!(word, "language" | "lang") && !lower.contains("programming") {
+        // A spoken language is found at the first try.
+        return lower.replace(word, "programming language");
+    }
+    lower.split_whitespace().map(|w| if w == word { format!("\"{w}\"") } else { w.into() }).collect::<Vec<_>>().join(" ")
+}
+
 pub fn search(q: &str) -> Result<String, String> {
     if q.is_empty() || q.len() > 512 {
         return Err(
@@ -123,30 +177,19 @@ pub fn search(q: &str) -> Result<String, String> {
         .user_agent("Ferron-AI/0.1")
         .build()
         .map_err(|_| "Could not initialize search.")?;
-    let response = client
-        .get(url)
-        .query(&[("format", format), ("q", q)])
-        .send()
-        .map_err(|_| "Could not reach the search service. Check your internet connection.")?;
-    if !response.status().is_success() {
-        return Err(format!("Search returned {}.", response.status()));
-    }
-    let mut body = String::new();
-    response
-        .take(2_000_000)
-        .read_to_string(&mut body)
-        .map_err(|_| "Could not read search results.")?;
-    let hits = if custom.is_some() {
-        #[derive(Deserialize)]
-        struct Page {
-            results: Vec<Hit>,
+    let fetch = |q: &str| fetch(&client, url.clone(), format, q);
+    let mut hits = fetch(q)?;
+    let mut note = String::new();
+    if let Some(word) = dropped(q, &hits) {
+        let better = insist(q, &word);
+        if let Ok(found) = fetch(&better)
+            && !found.is_empty()
+            && dropped(&better.replace('"', ""), &found).is_none()
+        {
+            hits = found;
+            note = format!(" for “{}”", better.replace('"', ""));
         }
-        serde_json::from_str::<Page>(&body)
-            .map_err(|_| "Expected SearXNG JSON. Check that JSON output is enabled.")?
-            .results
-    } else {
-        rss(&body)?
-    };
+    }
     let docs = documents(hits);
     if docs.is_empty() {
         return Ok("I found no web results for that search.".into());
@@ -197,7 +240,7 @@ pub fn search(q: &str) -> Result<String, String> {
             result = format!("Local summary: {}\n{result}", clean(&summary, 600));
         }
     }
-    Ok(format!("Web results\n{result}"))
+    Ok(format!("Web results{note}\n{result}"))
 }
 
 #[cfg(test)]
@@ -217,6 +260,16 @@ mod tests {
         ] {
             assert_eq!(query(s), None)
         }
+    }
+    #[test]
+    fn notices_a_forgotten_word() {
+        let hit = |title: &str| Hit { title: title.into(), url: "https://example.org".into(), content: String::new() };
+        let blood = [hit("Blood - Wikipedia"), hit("Blood Basics")];
+        assert_eq!(dropped("blood language", &blood).as_deref(), Some("language"));
+        assert_eq!(insist("Blood language", "language"), "blood programming language");
+        assert_eq!(insist("blood tests chennai", "chennai"), "blood tests \"chennai\"");
+        assert_eq!(dropped("tamil language", &[hit("Tamil language - Wikipedia")]), None);
+        assert_eq!(dropped("blood", &blood), None);
     }
     #[test]
     fn parse_feed() {

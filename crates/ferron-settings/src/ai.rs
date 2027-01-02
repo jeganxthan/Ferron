@@ -194,6 +194,7 @@ fn test(cfg: Config, prompt: String) -> Result<String, &'static str> {
 }
 pub struct Ai {
     plugins: crate::ai_plugins::Plugins,
+    persona: crate::ai_persona::Section,
     island: bool,
     listen: crate::ai_voice::Section,
     speak: crate::ai_voice::Section,
@@ -223,6 +224,7 @@ impl Ai {
         Self {
             island: dynamic_island::path().is_file(),
             plugins: Default::default(),
+            persona: crate::ai_persona::Section::load(),
             listen: crate::ai_voice::Section::load(crate::voice_config::Kind::Listen),
             speak: crate::ai_voice::Section::load(crate::voice_config::Kind::Speak),
             selected: active_id(&cfg),
@@ -297,6 +299,7 @@ impl Ai {
         }
         if self.plugins.show(ui) { return; }
         self.show_island(ui);
+        self.persona.show(ui);
         self.listen.show(ui);
         self.speak.show(ui);
         if self.saving.is_some() {
@@ -397,7 +400,7 @@ impl Ai {
                 cfg.has_key=cfg.profiles.iter().any(|p|p.endpoint==cfg.endpoint && p.has_key);
                 ui.text("API key");
                 ui.text_input(&mut *self.key).password().placeholder(if cfg.has_key{"Saved in Passwords · leave blank to keep"}else{"Optional for local servers"}).w_fill();
-                ui.text("Models at this URL share a key. Chat sends up to four previous exchanges to this provider.").muted().text_sm();
+                ui.text("Models at this URL share a key. Chat sends up to eight previous exchanges, including web searches, to this provider.").muted().text_sm();
             }else{cfg.local=self.selected.clone();}
             ui.row().w_fill().gap(10).children(|ui|{
                 if self.confirm{

@@ -341,3 +341,29 @@ No model takes part.
 
 `ferron-ai plan "open vs code, open my project and split with terminal"` shows the steps
 without running them.
+
+### Memory
+
+The assistant remembers what the last request was about until the shell restarts
+(`src/memory.rs`). After “Go to workspace 2”, “3” or “next” goes on. After a web search,
+“No, I mean the programming language” apologizes and searches again. Questions go to the
+reasoning model with the last eight exchanges, including web searches. Desktop commands,
+terminal commands and mail are not part of them.
+
+If the first results leave out a word of the search, the search runs once more with that
+word made important, and the heading says what was searched.
+
+### Personality
+
+Settings → Ferron AI → Personality sets the name that the assistant uses for you and its
+system prompt: one of the four in `src/persona.rs` or your own. They are stored in
+`~/.config/ferron/ai-persona.json`. Fixed rules, such as not claiming actions, are always
+added.
+
+### Commands in a terminal
+
+“Open terminal in path jsip and run npm start” finds the closest folder with that name, up
+to five levels below home, and runs the command there. “There” is the last folder. Only
+the user's own words can run, never text from a model, a web page or a plugin. Commands
+that can delete, install or send something, or that combine several commands, need a yes.
+The list in `src/terminal.rs` is a safety net for mistakes, not a sandbox.

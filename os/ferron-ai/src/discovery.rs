@@ -140,6 +140,77 @@ fn add(found: &mut Vec<Project>, path: PathBuf, recent: bool) {
     }
 }
 
+fn key(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+pub(crate) fn folders(name: &str) -> Vec<PathBuf> {
+    match std::env::var_os("HOME") {
+        Some(home) => find_folders(Path::new(&home), name),
+        None => Vec::new(),
+    }
+}
+
+/// Searches below home, level by level. The closest folder with that name wins, and a part of
+/// a name only counts if no folder has the whole one.
+fn find_folders(home: &Path, name: &str) -> Vec<PathBuf> {
+    let direct = match name.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        // An absolute path replaces home.
+        None => home.join(name),
+    };
+    if direct.is_dir() && direct != home {
+        return vec![direct];
+    }
+    let wanted = key(name);
+    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).map(key).filter(|w| !w.is_empty()).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut similar: Vec<PathBuf> = Vec::new();
+    let mut left = 20_000;
+    let mut next = vec![home.to_owned()];
+    for _ in 0..5 {
+        let mut exact = Vec::new();
+        let mut close = Vec::new();
+        let mut deeper = Vec::new();
+        for folder in next {
+            let parent = if folder == home { String::new() } else { folder.file_name().map(|n| key(&n.to_string_lossy())).unwrap_or_default() };
+            let Ok(all) = fs::read_dir(&folder) else { continue };
+            for entry in all.flatten() {
+                let file = entry.file_name();
+                let file = file.to_string_lossy();
+                if file.starts_with('.')
+                    || matches!(&*file, "node_modules" | "target" | "__pycache__")
+                    || left == 0
+                    || !entry.file_type().is_ok_and(|t| t.is_dir())
+                {
+                    continue;
+                }
+                left -= 1;
+                let own = key(&file);
+                // "Desktop jsip" is the jsip folder on the desktop.
+                if own == wanted || !own.is_empty() && !parent.is_empty() && format!("{parent}{own}") == wanted {
+                    exact.push(entry.path());
+                } else if words.iter().all(|w| own.contains(w)) {
+                    close.push(entry.path());
+                }
+                deeper.push(entry.path());
+            }
+        }
+        if !exact.is_empty() {
+            exact.sort();
+            return exact;
+        }
+        if similar.is_empty() {
+            close.sort();
+            similar = close;
+        }
+        next = deeper;
+    }
+    similar
+}
+
 /// Editors store folders as file addresses, where a space is "%20".
 fn decode(text: &str) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
@@ -179,6 +250,30 @@ mod tests {
         let names: Vec<_> = found.iter().map(|p| (p.name.as_str(), p.recent)).collect();
         fs::remove_dir_all(&home).unwrap();
         assert_eq!(names, [("My App", true), ("site", false)]);
+    }
+
+    #[test]
+    fn finds_folders_by_spoken_names() {
+        let home = std::env::temp_dir().join(format!("ferron-folders-{}", std::process::id()));
+        for folder in ["Desktop/jsip/JSIP-mobile", "Desktop/jsip/JSIP-web", "Desktop/jsipHardware", "work/old/jsip", "a/notes", "b/notes", ".x/secret"] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let find = |name: &str| -> Vec<String> {
+            find_folders(&home, name).iter().map(|p| p.strip_prefix(&home).unwrap().display().to_string()).collect()
+        };
+        let results = [
+            find("jsip"), find("JSIP mobile"), find("desktop jsip"), find("~/Desktop/jsip"), find("hardware"),
+            find("notes"), find("b notes"), find("secret"),
+        ];
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(results[0], ["Desktop/jsip"]);
+        assert_eq!(results[1], ["Desktop/jsip/JSIP-mobile"]);
+        assert_eq!(results[2], ["Desktop/jsip"]);
+        assert_eq!(results[3], ["Desktop/jsip"]);
+        assert_eq!(results[4], ["Desktop/jsipHardware"]);
+        assert_eq!(results[5], ["a/notes", "b/notes"]);
+        assert_eq!(results[6], ["b/notes"]);
+        assert!(results[7].is_empty());
     }
 
     #[test]

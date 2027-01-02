@@ -89,6 +89,17 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             ApplicationManager::new().launch_window(&desktop_id, flag == "--new-window")?;
             Ok(())
         }
+        Some("--open-terminal") => {
+            let desktop_id = args.next().ok_or("missing desktop ID")?;
+            let folder = args.next().ok_or("missing folder")?;
+            leave_caller_cgroup(&desktop_id);
+            ApplicationManager::new().open_terminal(
+                &desktop_id,
+                std::path::Path::new(&folder),
+                args.next().as_deref(),
+            )?;
+            Ok(())
+        }
         Some(flag @ ("--open-folder" | "--open-folder-here")) => {
             let desktop_id = args.next().ok_or("missing desktop ID")?;
             let folder = args.next().ok_or("missing folder")?;

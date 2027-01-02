@@ -218,6 +218,7 @@ impl Chat {
                 harness::monitor(d, None, output.clone())?;
                 self.last = None;
                 self.recent = None;
+                self.topic = super::memory::Topic::number("go to monitor {}", n);
                 return Ok(format!("Switched to monitor {n} ({output})."));
             }
             Move(name, _) => {
@@ -263,6 +264,7 @@ impl Chat {
         harness::monitor(d, Some(id), output)?;
         self.recent = None;
         self.last = Some(id);
+        self.topic = super::memory::Topic::number("move it to monitor {}", n);
         Ok(format!("Sent {label} to monitor {n}."))
     }
 }

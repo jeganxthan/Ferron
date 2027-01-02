@@ -1,4 +1,5 @@
 mod harness;
+mod persona;
 mod plugin_catalog;
 mod plugin_host;
 mod plugins;
