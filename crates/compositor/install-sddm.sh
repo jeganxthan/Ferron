@@ -58,7 +58,7 @@ if [[ ${1:-} == --uninstall ]]; then
         "${admin[@]}" systemctl disable --now bustd.service 2>/dev/null || true
     fi
 
-    for binary in ferron-shell ferron-apps ferron-services ferron-wallpaper ferron-ocr stasis ferron-settings ferron-auth ferron-keyring ferron-unlock ferron-settings-cpui oo7-daemon; do
+    for binary in ferron-shell ferron-apps ferron-services ferron-wallpaper ferron-ocr stasis ferron-settings ferron-auth ferron-keyring ferron-unlock ferron-settings-cpui oo7-daemon ferron-fm; do
         rm -f -- "$prefix$HOME/.local/bin/$binary"
     done
     for unit in \
@@ -82,6 +82,7 @@ if [[ ${1:-} == --uninstall ]]; then
         restore_or_remove "$prefix$units/ferron-files.service"
     fi
     restore_or_remove "$prefix$data/dbus-1/services/org.freedesktop.Notifications.service"
+    rm -f -- "$prefix$data/applications/ferron-fm.desktop"
     restore_or_remove "$prefix$data/applications/ferron-settings-cpui.desktop"
     restore_or_remove "$prefix$data/icons/hicolor/128x128/apps/ferron-settings.png"
     restore_or_remove "$prefix$data/applications/Alacritty.desktop"
@@ -118,7 +119,7 @@ release() {
     CARGO_TARGET_DIR="$PWD/$out" "${cargo_cmd[@]}" build --locked --release --manifest-path "$dir/Cargo.toml" "$@"
 }
 # The root GPUI demo is also named ferron. Only the compositor supplies the session binary.
-release . target -p ferron-shell -p ferron-services --bins
+release . target -p ferron-shell -p ferron-services -p ferron-fm --bins
 release . target -p bustd --features glob-ignore
 release crates/stasis crates/stasis/target --bin stasis
 release crates/ferron-settings crates/ferron-settings/target --bins
@@ -151,7 +152,7 @@ put() {
 user_file() {
     install -Dm"$1" "$2" "$prefix$3"
 }
-for binary in ferron-shell ferron-apps ferron-services ferron-wallpaper; do
+for binary in ferron-shell ferron-apps ferron-services ferron-wallpaper ferron-fm; do
     user_file 755 "target/release/$binary" "$HOME/.local/bin/$binary"
 done
 user_file 755 "$res/ferron-ocr" "$HOME/.local/bin/ferron-ocr"
@@ -214,6 +215,9 @@ terminal_icon="crates/ferron-themes/assets/icons/Terminal.png"
 terminal_icon_dest="$data/icons/hicolor/128x128/apps/ferron-terminal.png"
 backup_if_foreign "$terminal_icon" "$prefix$terminal_icon_dest"
 user_file 644 "$terminal_icon" "$terminal_icon_dest"
+# Files, an optional file manager. Launchers may lack ~/.local/bin, so the entry names the full path.
+sed "s|^Exec=ferron-fm|Exec=$HOME/.local/bin/ferron-fm|" crates/ferron-fm/ferron-fm.desktop > "$work/ferron-fm.desktop"
+user_file 644 "$work/ferron-fm.desktop" "$data/applications/ferron-fm.desktop"
 if command -v update-desktop-database >/dev/null; then
     update-desktop-database "$prefix$data/applications"
 fi

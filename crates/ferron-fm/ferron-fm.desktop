@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Files
+GenericName=File Manager
+Comment=Browse and manage files
+Exec=ferron-fm %f
+Icon=system-file-manager
+Terminal=false
+Categories=Utility;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=file;manager;explorer;folder;
+StartupNotify=false
+StartupWMClass=ferron-fm

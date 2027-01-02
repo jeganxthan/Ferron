@@ -58,7 +58,7 @@ jobs:
             "$stage/lib/systemd/system"
 
           # Binaries
-          for bin in ferron-shell ferron-apps ferron-services ferron-wallpaper bustd; do
+          for bin in ferron-shell ferron-apps ferron-services ferron-wallpaper ferron-fm bustd; do
             install -m755 "target/release/${bin}" "$stage/bin/${bin}"
           done
           install -m755 "crates/stasis/target/release/stasis" "$stage/bin/stasis"
@@ -95,6 +95,7 @@ jobs:
           # Desktop entries, icons, default configs
           install -m644 "${res}/ferron-settings-cpui.desktop" "$stage/share/applications/ferron-settings-cpui.desktop"
           install -m644 "${res}/Alacritty.desktop" "$stage/share/applications/Alacritty.desktop"
+          install -m644 crates/ferron-fm/ferron-fm.desktop "$stage/share/applications/ferron-fm.desktop"
           install -m644 "crates/ferron-themes/assets/icons/System Preferences.png" \
             "$stage/share/icons/hicolor/128x128/apps/ferron-settings.png"
           install -m644 "crates/ferron-themes/assets/icons/Terminal.png" \

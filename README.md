@@ -306,6 +306,27 @@ applications, compositor backend, and enabled services.
   The terminal remains the place to inspect the command and use password
   authentication.
 
+### Files (`ferron-fm`)
+
+An optional, small file manager drawn on the CPU, about 10 MB of memory when
+idle. It is installed with the desktop but does not replace the default file
+manager. To use it for folders:
+
+```sh
+xdg-mime default ferron-fm.desktop inode/directory
+```
+
+It needs `gio` (Trash, Open with), `wl-clipboard` (copy and paste) and
+fontconfig. It does not yet provide file dialogs or "Show in folder".
+
+<p align="center">
+  <img src="docs/ferron-docs/public/screenshots/files.png" alt="Files showing a home folder" width="920">
+</p>
+
+<p align="center">
+  <img src="docs/ferron-docs/public/screenshots/files-disk-usage.png" alt="Files disk usage view, largest folders first" width="920">
+</p>
+
 ## Install Ferron Desktop
 
 Use a test machine or separate account while the session is in development.
