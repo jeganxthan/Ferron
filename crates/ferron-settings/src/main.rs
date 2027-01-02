@@ -1,6 +1,11 @@
 #[path = "../../../os/ferron-ai/src/config.rs"]
 mod ai_config;
 mod ai;
+mod ai_plugins;
+#[path="../../../os/ferron-ai/src/plugin_catalog.rs"]
+mod plugin_catalog;
+#[path="../../../os/ferron-ai/src/plugin_host.rs"]
+mod plugin_host;
 mod ai_voice;
 #[path = "../../../os/ferron-ai/src/voice_config.rs"]
 mod voice_config;

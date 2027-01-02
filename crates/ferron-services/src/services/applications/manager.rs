@@ -124,6 +124,10 @@ impl ApplicationManager {
 
     /// Launch an installed application using its desktop-file ID.
     pub fn launch_application(&self, desktop_id: &str) -> Result<(), String> {
+        self.launch_window(desktop_id, false)
+    }
+
+    pub fn launch_window(&self, desktop_id: &str, fresh: bool) -> Result<(), String> {
         if desktop_id.trim().is_empty() {
             return Err("Application ID cannot be empty".into());
         }
@@ -142,10 +146,18 @@ impl ApplicationManager {
 
         // Only plain app launches enter here. Opening files, URLs and desktop
         // actions must still deliver their arguments to the application.
-        if super::focus::existing(desktop_id, app, &installed).unwrap_or(false) {
+        if !fresh && super::focus::existing(desktop_id, app, &installed).unwrap_or(false) {
             return Ok(());
         }
 
+        if fresh && let Some(info) = app.downcast_ref::<gio::DesktopAppInfo>()
+            && let Some(action) = info.list_actions().iter().find(|action| {
+                matches!(action.to_ascii_lowercase().as_str(), "new-window" | "newwindow")
+            })
+        {
+            info.launch_action(action, None::<&gio::AppLaunchContext>);
+            return Ok(());
+        }
         app.launch(&[], None::<&gio::AppLaunchContext>)
             .map_err(|error| format!("Failed to launch {}: {}", desktop_id, error))?;
 

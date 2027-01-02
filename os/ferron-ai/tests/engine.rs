@@ -22,6 +22,7 @@ impl Desktop for Fake {
             .map(|s| App {
                 id: format!("{s}.desktop"),
                 name: "Editor".into(),
+                ..Default::default()
             })
             .into())
     }

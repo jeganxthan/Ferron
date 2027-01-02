@@ -21,7 +21,7 @@ fn unglue(text: &str) -> String {
 /// Splits "open vscode in tab 2 and then minimize it" into its commands.
 /// Returns nothing when the text does not start with a command or takes it back.
 pub fn clauses(text: &str) -> Vec<Vec<String>> {
-    let lower = unglue(text).to_lowercase().replace('’', "'");
+    let lower = unglue(text).to_lowercase().replace('’', "'").replace("work space", "workspace");
     let mut words: Vec<(&str, bool)> = Vec::new();
     for word in lower.split_whitespace() {
         let clean = word.trim_matches([',', '.', '!', '?', ';', ':', '"', '“', '”']);
@@ -39,6 +39,10 @@ pub fn clauses(text: &str) -> Vec<Vec<String>> {
     let polite = ["hey", "hi", "hello", "ok", "okay", "ferron", "aether", "can", "could", "would", "you", "please", "now", "so"];
     let start = words.iter().take_while(|(w, _)| polite.contains(w)).count();
     let mut words = &words[start..];
+    if matches!(words.first(),Some(("i",_))) && matches!(words.get(1),Some(("want"|"need",_)))
+        && matches!(words.get(2),Some(("to",_))) && matches!(words.get(3),Some(("open"|"launch"|"switch"|"go",_))) {
+        words = &words[3..];
+    }
     // "Open vscode", a pause, and then "in tab 2".
     let all: Vec<String> = words.iter().map(|(w, _)| (*w).to_owned()).collect();
     if matches!(all.first().map(String::as_str), Some("in" | "on" | "to" | "into")) && tab(&all).is_some() {
@@ -68,7 +72,7 @@ pub fn clauses(text: &str) -> Vec<Vec<String>> {
     if !clause.is_empty() {
         out.push(clause);
     }
-    if out.first().is_some_and(|c| looks_like_command(&c[0])) { out } else { Vec::new() }
+    if out.first().is_some_and(|c| looks_like_command(&c[0]) || matches!(c[0].as_str(),"switching"|"change"|"jump"|"workspace"|"desktop"|"tab")) { out } else { Vec::new() }
 }
 
 #[derive(Debug, PartialEq)]
@@ -84,6 +88,7 @@ pub enum Command {
 
 #[derive(Debug, PartialEq)]
 pub struct Open {
+    pub fresh: bool,
     pub id: String,
     pub name: String,
     pub tab: Option<u8>,
@@ -93,11 +98,11 @@ pub struct Open {
     pub complete: bool,
 }
 
-fn squash(words: &str) -> String {
+pub fn squash(words: &str) -> String {
     words.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '+').collect()
 }
 
-fn find<'a>(apps: &'a [App], words: &[String]) -> Option<&'a App> {
+pub fn find<'a>(apps: &'a [App], words: &[String]) -> Option<&'a App> {
     let spoken = squash(&words.concat());
     let name = match spoken.as_str() {
         "" => return None,
@@ -113,11 +118,19 @@ fn find<'a>(apps: &'a [App], words: &[String]) -> Option<&'a App> {
         let mut found = apps.iter().filter(|a| test(a));
         found.next().filter(|_| found.next().is_none())
     };
+    let exact = |app: &App| squash(&app.name) == spoken;
+    if apps.iter().any(exact) { return only(&exact); }
     only(&|a| squash(&a.name) == name)
         .or_else(|| only(&|a| squash(a.id.trim_end_matches(".desktop")) == spoken))
+        .or_else(|| only(&|a| a.startup_wm_class.as_deref().is_some_and(|v| squash(v)==spoken)))
+        .or_else(|| only(&|a| a.id.trim_end_matches(".desktop").rsplit('.').next().is_some_and(|v| squash(v)==spoken)))
+        .or_else(|| only(&|a| a.executable.rsplit('/').next().is_some_and(|v| squash(v)==spoken)))
+        .or_else(|| matches!(spoken.as_str(),"terminal"|"terminalemulator").then(||only(&|a| a.categories.iter().any(|c|c=="TerminalEmulator"))).flatten())
+        .or_else(|| (spoken.len()>=3).then(||only(&|a|a.name.split_whitespace().next().is_some_and(|v| squash(v)==spoken))).flatten())
 }
 
 fn tab_number(word: &str) -> Option<u8> {
+    let word = ["st","nd","rd","th"].iter().find_map(|suffix| word.strip_suffix(suffix).filter(|s| s.parse::<u8>().is_ok())).unwrap_or(word);
     let names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
     match word {
         // Common mishearings right after "tab".
@@ -139,11 +152,12 @@ fn tab(words: &[String]) -> Option<u8> {
         .skip_while(|w| matches!(*w, "in" | "on" | "to" | "at" | "into" | "inside" | "the" | "my"))
         .collect();
     let place = |w: &str| matches!(w, "tab" | "workspace" | "desktop");
-    let ordinals = ["first", "second", "third", "fourth", "fifth"];
+    let ordinals = ["first", "second", "third", "fourth", "fifth","sixth","seventh","eighth","ninth","tenth"];
+    let number = |n: &str| ordinals.iter().position(|o| *o==n).map(|i|i as u8+1).or_else(||tab_number(n));
     match words.as_slice() {
         [p, "number", n] if place(p) => tab_number(n),
-        [p, n] if place(p) => tab_number(n),
-        [n, p] if place(p) => ordinals.iter().position(|o| o == n).map(|i| i as u8 + 1),
+        [p, n] if place(p) => number(n),
+        [n, p] if place(p) => number(n),
         _ => None,
     }
 }
@@ -152,19 +166,26 @@ fn open(apps: &[App], words: &[String]) -> Option<Open> {
     if !matches!(words.first()?.as_str(), "open" | "launch" | "start" | "run") {
         return None;
     }
-    let skip = words[1..].iter().take_while(|w| matches!(w.as_str(), "up" | "the" | "my" | "a" | "an" | "new")).count();
+    let skip = words[1..].iter().take_while(|w| matches!(w.as_str(), "up" | "the" | "my" | "a" | "an" | "new" | "another" | "fresh")).count();
+    let fresh = words[1..1+skip].iter().any(|w| matches!(w.as_str(),"new"|"another"|"fresh"));
     let words = &words[1 + skip..];
-    let (count, app) = (1..=words.len().min(7)).rev().find_map(|n| Some((n, find(apps, &words[..n])?)))?;
+    let words = if fresh && words.first().is_some_and(|w|w=="window") && words.get(1).is_some_and(|w|matches!(w.as_str(),"of"|"for"|"in")) {&words[2..]} else {words};
+    let words = if fresh && words.last().is_some_and(|w|w=="window") {&words[..words.len()-1]} else {words};
+    let (count, app) = (1..=words.len()).rev().find_map(|n| Some((n, find(apps, &words[..n])?)))?;
     let rest: Vec<String> = words[count..]
         .iter()
         .filter(|w| !matches!(w.as_str(), "app" | "application" | "browser" | "editor" | "now" | "please"))
         .cloned()
         .collect();
     let said = squash(&words.concat());
+    let suffix = rest.iter().map(String::as_str).collect::<Vec<_>>();
+    let new_window = matches!(suffix.as_slice(), ["in","a","new","window"]|["in","new","window"]|["new","window"]);
+    let fresh = fresh || new_window;
     let tab = tab(&rest);
     Some(Open {
+        fresh,
         ambiguous: apps.iter().any(|a| a.id != app.id && squash(&a.name).starts_with(&said) && squash(&a.name) != said),
-        complete: rest.is_empty() || tab.is_some(),
+        complete: rest.is_empty() || tab.is_some() || new_window,
         tab,
         id: app.id.clone(),
         name: app.name.clone(),
@@ -173,8 +194,9 @@ fn open(apps: &[App], words: &[String]) -> Option<Open> {
 
 pub fn parse(apps: &[App], clause: &[String]) -> Option<Command> {
     let verb = clause.first()?.as_str();
-    if matches!(verb, "go" | "switch" | "open" | "show" | "focus" | "take")
-        && let Some(tab) = tab(if verb == "take" { clause.get(2..)? } else { &clause[1..] })
+    if matches!(verb, "tab"|"workspace"|"desktop") { return tab(clause).map(Command::Tab); }
+    if matches!(verb, "go" | "switch" | "switching" | "change" | "jump" | "move" | "open" | "show" | "focus" | "take")
+        && let Some(tab) = tab(if clause.get(1).is_some_and(|w|w=="me") { clause.get(2..)? } else { &clause[1..] })
     {
         return Some(Command::Tab(tab));
     }
@@ -206,7 +228,7 @@ mod tests {
             ("one.editor", "Editor"),
             ("two.editor", "Editor"),
         ]
-        .map(|(id, name)| App { id: format!("{id}.desktop"), name: name.into() })
+        .map(|(id, name)| App { id: format!("{id}.desktop"), name: name.into(), ..Default::default() })
         .into()
     }
     fn only(text: &str) -> Option<Command> {
@@ -261,6 +283,20 @@ mod tests {
         );
         assert_eq!(joined("open salt and pepper"), ["open salt and pepper"]);
         assert!(joined("explain rust and open firefox").is_empty());
+    }
+
+    #[test]
+    fn arbitrary_terminal_and_class_names() {
+        let apps = [App {
+            name: "Lunar Console".into(), id:"org.example.Lunar.desktop".into(),
+            startup_wm_class: Some("lunar-shell".into()), categories: vec!["TerminalEmulator".into()],
+            ..Default::default()
+        }];
+        for text in ["open a new terminal", "launch another lunar console", "start a new window of lunar", "open lunar-shell in a new window"] {
+            let Some(Command::Open(open))=parse(&apps,&clauses(text)[0]) else {panic!("{text}")};
+            assert!(open.complete && open.fresh);
+            assert_eq!(open.id,apps[0].id);
+        }
     }
 
     #[test]

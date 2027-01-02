@@ -91,28 +91,43 @@ if v4:
         name = "Ferron-FunctionGemma-v4-fast.ipynb"
         files["fast_v4.py"] = (root/"fast_v4.py").read_text()
         src = files["train_functiongemma.py"]
-        begin = src.index("        losses = []")
-        end = src.index('        print("Epoch"', begin)
-        src = src[:begin] + "        losses = train_epoch(model, examples, opt, scaler, epoch, tok.pad_token_id)\n" + src[end:]
-        src = src.replace("    best = -1", """    from fast_v4 import train_epoch
-    scaler = torch.amp.GradScaler("cuda", init_scale=1024)
-    best = -1""")
-        src = src.replace("            x = tensor(prompt)", """            if len(report) % 10 == 0:
-                print("Evaluating", len(report), "/", len(valid))
-            x = tensor(prompt)""")
-        src = src.replace('        shutil.make_archive(str(out), "zip", out)', """        shutil.make_archive(str(out), "zip", out)
-        print("Checkpoint ready:", str(out)+".zip")""")
+        from trainer_v4 import fast
+        src = fast(src)
         files["train_functiongemma.py"] = src
         for cell in cells:
             cell["source"] = [line.replace("/content/ferron'", "/content/ferron-v4-fast'")
                               .replace("Pilot 4", "Pilot 4 Fast") for line in cell["source"]]
+    setup = """import subprocess, sys
+from pathlib import Path
+import torch
+
+trainer_python = None
+if not torch.cuda.is_available():
+    raise RuntimeError("This runtime has no usable CUDA GPU. Training stopped before installation. Connect a GPU runtime and run this cell again.")
+print("CUDA ready:", torch.cuda.get_device_name(0), flush=True)
+env_dir = Path("/content/ferron-v4-env")
+subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(env_dir)], check=True)
+python = str(env_dir / "bin/python")
+subprocess.run([python, "-m", "pip", "install", "-q", "transformers==4.57.6", "peft==0.18.1",
+                "accelerate==1.12.0", "sentencepiece"], check=True)
+subprocess.run([python, "-c", "import torch, transformers, peft; assert torch.cuda.is_available()"], check=True)
+trainer_python = python
+print("Training environment ready.")
+"""
+    for cell in cells:
+        if cell["source"][0].startswith("%pip"):
+            cell["source"] = setup.splitlines(keepends=True)
+        elif "def train():" in "".join(cell["source"]):
+            cell["source"] = ["if not globals().get('trainer_python'):\n",
+                              "    raise RuntimeError('Run the GPU setup cell successfully before training.')\n"] + [
+                line.replace("[sys.executable,", "[trainer_python,") for line in cell["source"]]
     data = base64.b64encode(zlib.compress(json.dumps(files).encode(),9)).decode()
     for cell in cells:
         for i,line in enumerate(cell["source"]):
             if line.startswith("assets = "):
                 cell["source"][i] = f"import base64, json, zlib\nassets = json.loads(zlib.decompress(base64.b64decode({data!r})))\n"
             else:
-                if "--fast" in sys.argv:
+                if "--fast" in sys.argv and cell["source"][0].startswith("if not globals()"):
                     line = line.replace("subprocess.run(", "proc = subprocess.Popen(").replace(
                         "check=True)", """stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     for message in proc.stdout:

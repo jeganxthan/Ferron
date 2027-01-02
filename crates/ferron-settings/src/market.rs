@@ -111,14 +111,18 @@ fn parse(bytes: &[u8]) -> Option<Vec<Entry>> {
 
 /// Reads a published file. FERRON_CATALOG_DIR selects a local build instead.
 fn fetch(path: &str, limit: usize) -> Result<Vec<u8>, String> {
-    let data = if let Some(dir) = env::var_os("FERRON_CATALOG_DIR") {
+    download(URL,"FERRON_CATALOG_DIR",path,limit)
+}
+
+pub(crate) fn download(base:&str, source:&str, path:&str, limit:usize)->Result<Vec<u8>,String>{
+    let data = if let Some(dir) = env::var_os(source) {
         fs::read(Path::new(&dir).join(path)).map_err(|e| e.to_string())?
     } else {
         let output = Command::new("curl")
             .args(["-q", "--fail", "--silent", "--proto", "=https"])
             .args(["--connect-timeout", "8", "--max-time", "120"])
             .args(["--max-filesize", &limit.to_string()])
-            .arg(format!("{URL}/{path}"))
+            .arg(format!("{base}/{path}"))
             .output()
             .map_err(|e| format!("Could not run curl ({e})"))?;
         if !output.status.success() {
@@ -151,7 +155,7 @@ fn cache() -> Option<PathBuf> {
         .map(|dir| dir.join("ferron/extensions"))
 }
 
-fn store(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn store(path: &Path, data: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;

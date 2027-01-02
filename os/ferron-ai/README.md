@@ -92,6 +92,20 @@ Try "Open Firefox", "Minimize it", "Restore it", "Make it fullscreen" and
 or "exit" to leave. Chat history is not saved. Fullscreen and maximize replies
 acknowledge the request because window snapshots omit those flags.
 
+### Installed apps and window selection
+
+Chat and the Dynamic Island use the current Ferron launcher catalog. Build and install
+both `ferron-ai` and the `ferron-apps` binary from `ferron-services` for new-window support.
+“Open a new terminal” bypasses focus reuse and requests a new window. An app can
+still enforce a single instance. When multiple installed apps match a name, reply
+with the number from the list.
+
+“How many apps are opened?” counts distinct apps with windows, including minimized
+windows across workspaces. “What apps are open?” also shows titles. Try “focus Codex”,
+“switch to the other terminal”, “the other one”, or “focus the second terminal”.
+“Switch to workspace two”, “go to the 2nd workspace” and “workspace 2” use the
+workspace position shown by Ferron.
+
 ### Window navigation and OCR
 
 In chat, “tile all windows” and “switch every window to floating mode”
@@ -105,7 +119,7 @@ commands run directly through Ferron IPC. “Help me” stays local.
 
 “Scan Brave and explain” uses the selected window's Wayland identifier with
 `grim -T` and pipes the image to Tesseract (English language data required).
-For multiple windows, use “scan #42 and explain” with a listed ID.
+For multiple windows, use a title or say “scan the second Brave window and explain”.
 Only visible page content is available. The first 4,200 OCR characters
 go to the saved reasoning model in a separate conversation. With a custom API,
 review the destination and reply “yes” to send or “no” to discard. The text
@@ -257,3 +271,11 @@ In `ferron-ai chat`, try `list monitors`, `open second screen`, `move Brave to m
 Run `bash os/ferron-ai/runtime/install-blood.sh` from the repository root. Try `read https://example.com and explain` or `search the web for Rust programming language and explain`. Blood Browser reads public pages without JavaScript in a bubblewrap sandbox. Explanations send page extracts to the selected reasoning provider, which may be remote.
 
 Regenerate the self-contained Colab notebook with `python3 -B os/ferron-ai/training/make_colab.py --v4`. Use a GPU runtime with HF_TOKEN and FunctionGemma access. Save ferron-adapter-v4.zip for evaluation and runtime integration. The v4 tool schema differs from v3. Generating the notebook leaves the installed model unchanged.
+
+### AI plugins
+
+Open Settings → Ferron AI → Browse plugins. Settings fetches the GitHub Actions catalog from https://ferronos.github.io/ferron-ai-plugin/v2/catalog.json and verifies each downloaded program against its advertised size and SHA-256. The last catalog and fetched artifacts are cached under `$XDG_CACHE_HOME/ferron/ai-plugins/v2`. For development, point `FERRON_AI_CATALOG_DIR` at the plugin repository's generated public/v2 directory.
+
+Installed plugins appear on the main Ferron AI page. Their manifests in `$XDG_DATA_HOME/ferron/ai-plugins/installed` describe connection fields, actions and query triggers. Plugins run with user privileges. Only install from a trusted catalog.
+
+Mail uses an app password with TLS IMAP on port 993 and stores the account in Ferron Passwords. Ask “Check my important emails” or “How many unread emails do I have?”. Mail replies bypass the reasoning provider and speech output.

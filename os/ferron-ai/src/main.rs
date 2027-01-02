@@ -1,3 +1,6 @@
+mod plugin_catalog;
+mod plugin_host;
+mod plugins;
 mod browser;
 mod chat;
 mod config;

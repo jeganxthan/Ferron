@@ -1,5 +1,5 @@
 //! Whole utterances only. No generated text, partial input or shell expressions.
-use super::{Chat, Started, window_id};
+use super::{Chat, Started, window_names};
 use ferron_ai::{Desktop, Result};
 use ferron_ipc::Action;
 use std::{
@@ -235,7 +235,7 @@ impl Chat {
                             .ok_or("No focused window.")?
                             .id
                     }
-                    _ => window_id(&name, &ws, false)?,
+                    _ => window_names::choose(&name, &ws, &d.apps()?, self.last)?,
                 }
             }
             Open(name, _) => {
@@ -252,7 +252,7 @@ impl Chat {
                 let launch = match started.pop() {
                     Some(s) if s.key == app.id => s,
                     Some(_) => return Err("The launch changed. Please try again.".into()),
-                    None => Started::launch(d, &app.id)?,
+                    None => Started::start(d, &app.id, app.fresh)?,
                 };
                 launch
                     .wait(d, Duration::from_secs(5))?
@@ -260,13 +260,15 @@ impl Chat {
             }
             _ => unreachable!(),
         };
+        let apps = d.apps()?;
+        let label = d.windows()?.iter().find(|w|w.id==id).map(|w|window_names::label(w,&apps)).ok_or("Window closed.")?;
         d.send(Action::MoveWindowToMonitor {
             id: Some(id),
             output,
         })?;
         self.recent = None;
         self.last = Some(id);
-        Ok(format!("Sent window #{id} to monitor {n}."))
+        Ok(format!("Sent {label} to monitor {n}."))
     }
 }
 

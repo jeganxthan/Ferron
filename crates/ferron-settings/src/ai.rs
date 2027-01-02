@@ -193,6 +193,7 @@ fn test(cfg: Config, prompt: String) -> Result<String, &'static str> {
     })
 }
 pub struct Ai {
+    plugins: crate::ai_plugins::Plugins,
     island: bool,
     listen: crate::ai_voice::Section,
     speak: crate::ai_voice::Section,
@@ -221,6 +222,7 @@ impl Ai {
         let cfg = saved.ok().flatten().unwrap_or_default();
         Self {
             island: dynamic_island::path().is_file(),
+            plugins: Default::default(),
             listen: crate::ai_voice::Section::load(crate::voice_config::Kind::Listen),
             speak: crate::ai_voice::Section::load(crate::voice_config::Kind::Speak),
             selected: active_id(&cfg),
@@ -293,6 +295,7 @@ impl Ai {
         if self.lookup.is_some() || self.saving.is_some() || self.testing.is_some() {
             ui.request_repaint_after(Duration::from_millis(100));
         }
+        if self.plugins.show(ui) { return; }
         self.show_island(ui);
         self.listen.show(ui);
         self.speak.show(ui);

@@ -1,6 +1,8 @@
 //! Session-only command chat. Replies describe observable desktop state.
 #[path = "operations.rs"]
 mod operations;
+#[path="window_names.rs"]
+mod window_names;
 use crate::{
     desktop_commands::{self, CommandKind},
     live::{self, Command, Open},
@@ -11,7 +13,7 @@ use ferron_ipc::{Action as Ipc, WorkspaceReferenceArg};
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
-const HELP: &str = "Try: Open Firefox · What apps are open? · Minimize it · Restore it · Make it fullscreen · Float this window. Try “tile all windows”, “float all windows”, “left left”, “right twice” or “scan Brave and explain”. Ask questions directly or say “Search the web for Rust tutorials”. Type forget to clear memory or exit to leave.";
+const HELP: &str = "Try: Open an installed app by name · Open a new terminal · Switch to the other terminal · Switch to workspace 2 · How many apps are open? · Minimize it · Restore it · Make it fullscreen · Float this window. Try “tile all windows”, “float all windows”, “left left”, “right twice” or “scan Brave and explain”. Ask questions directly or say “Search the web for Rust tutorials”. Type forget to clear memory or exit to leave.";
 const EXECUTE: Mode = Mode::Execute {
     confirmed_close: None,
 };
@@ -21,6 +23,8 @@ struct Started {
     /// The app or phrase, to notice when the text changed.
     key: String,
     before: Vec<u64>,
+    fresh: bool,
+    class: Option<String>,
     at: Instant,
     /// The requested tab and where the window went.
     tab: Option<(u8, u8)>,
@@ -29,15 +33,20 @@ struct Started {
 
 impl Started {
     fn launch(d: &mut impl Desktop, app: &str) -> Result<Self> {
+        Self::start(d,app,false)
+    }
+
+    fn start(d: &mut impl Desktop, app: &str, fresh:bool) -> Result<Self> {
+        let entry = d.apps()?.into_iter().find(|a| a.id==app).ok_or("That app is no longer installed.")?;
         let before = d.windows()?.iter().map(|w| w.id).collect();
-        dispatch(d, Action::Open { app: app.into() }, EXECUTE)?;
-        Ok(Self { key: app.into(), before, at: Instant::now(), tab: None, reply: String::new() })
+        if fresh { d.launch_new(app)?; } else { d.launch(app)?; }
+        Ok(Self { key: app.into(), fresh, class:entry.startup_wm_class, before, at: Instant::now(), tab: None, reply: String::new() })
     }
 
     fn copy(&self) -> Self {
         Self {
             key: self.key.clone(),
-            before: self.before.clone(),
+            before: self.before.clone(), fresh:self.fresh, class:self.class.clone(),
             at: self.at,
             tab: self.tab,
             reply: self.reply.clone(),
@@ -58,11 +67,11 @@ impl Started {
 
     /// The window that belongs to this launch. Some apps only focus the one they have.
     fn window(&self, d: &mut impl Desktop, patient: bool) -> Result<Option<Target>> {
-        let windows: Vec<_> = d.windows()?.into_iter().filter(|w| matches_app(&self.key, w)).collect();
+        let windows: Vec<_> = d.windows()?.into_iter().filter(|w| matches_app(&self.key, w) || self.class.as_deref().is_some_and(|class| matches_app(class,w))).collect();
         if let Some(new) = windows.iter().find(|w| !self.before.contains(&w.id)) {
             return Ok(Some(new.clone()));
         }
-        if patient && self.at.elapsed() < Duration::from_millis(1500) {
+        if self.fresh || patient && self.at.elapsed() < Duration::from_millis(1500) {
             return Ok(None);
         }
         Ok(windows.into_iter().find(|w| w.focused))
@@ -98,13 +107,11 @@ struct Chat {
     recent: Option<Started>,
     name: Option<String>,
     last: Option<u64>,
+    choices: Vec<(String, bool)>,
     pending_scan: Option<((crate::config::Config, bool), String)>,
     conversation: crate::conversation::Conversation,
 }
 
-fn app_label(w: &Target) -> &str {
-    w.app_id.as_deref().unwrap_or("Unknown app")
-}
 fn matches_app(app: &str, w: &Target) -> bool {
     let id = app.trim_end_matches(".desktop");
     let alias = match id {
@@ -119,37 +126,9 @@ fn matches_app(app: &str, w: &Target) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case(id) || v.eq_ignore_ascii_case(alias))
 }
 
-fn named_focus(name: &str, windows: &[Target]) -> Result<Action> {
-    window_id(name, windows, false).map(|id| Action::Focus { id })
-}
-fn window_id(name: &str, windows: &[Target], scan: bool) -> Result<u64> {
-    let name = match name {
-        "brave" => "brave-browser",
-        "chrome" => "google-chrome",
-        "vs code" | "visual studio code" => "vscode",
-        other => other,
-    };
-    let id = name.trim_start_matches('#').parse::<u64>().ok();
-    let ids: Vec<_> = windows
-        .iter()
-        .filter(|w| Some(w.id) == id || matches_app(name, w))
-        .map(|w| w.id)
-        .collect();
-    match ids.as_slice() {
-        [id] => Ok(*id),
-        [] => Err("No matching window. Ask “What apps are open?” to see window IDs.".into()),
-        _ => Err(format!(
-            "Which window? {}",
-            ids.iter()
-                .map(|id| if scan {
-                    format!("scan #{id} and explain")
-                } else {
-                    format!("focus #{id}")
-                })
-                .collect::<Vec<_>>()
-                .join(" or ")
-        )),
-    }
+#[cfg(test)]
+fn named_focus(name:&str, windows:&[Target])->Result<Action>{
+    window_names::choose(name,windows,&[],None).map(|id|Action::Focus{id})
 }
 
 fn follow_up(text: &str, last: Option<u64>) -> Result<Option<Action>> {
@@ -179,25 +158,26 @@ fn follow_up(text: &str, last: Option<u64>) -> Result<Option<Action>> {
     Ok(None)
 }
 
-fn describe(action: &Action) -> String {
+fn describe(action: &Action, ws:&[Target], apps:&[ferron_ai::App]) -> String {
+    let label=|id:&u64|ws.iter().find(|w|w.id==*id).map(|w|window_names::label(w,apps)).unwrap_or_else(||"that window".into());
     use Action::*;
     match action {
-        Open { app } => format!("open {app}"),
-        Focus { id } => format!("focus window {id}"),
-        Close { id } => format!("close window {id}"),
-        Minimize { id } => format!("minimize window {id}"),
+        Open { app } => format!("open {}",apps.iter().find(|a|a.id==*app).map_or("that app",|a|a.name.as_str())),
+        Focus { id } => format!("focus {}",label(id)),
+        Close { id } => format!("close {}",label(id)),
+        Minimize { id } => format!("minimize {}",label(id)),
         Maximize { id, enabled } => format!(
-            "{} window {id}",
+            "{verb} {name}", name=label(id), verb=
             if *enabled { "maximize" } else { "unmaximize" }
         ),
         Fullscreen { id, enabled } => format!(
-            "{} fullscreen for window {id}",
+            "{verb} fullscreen for {name}", name=label(id), verb=
             if *enabled { "enable" } else { "disable" }
         ),
         Floating { id, enabled } => {
-            format!("{} window {id}", if *enabled { "float" } else { "tile" })
+            format!("{verb} {name}", name=label(id), verb= if *enabled { "float" } else { "tile" })
         }
-        Split { left, right } => format!("tile window {left} to the left of window {right}"),
+        Split { left, right } => format!("tile {} to the left of {}",label(left),label(right)),
         Volume { percent } => format!("set volume to {percent}%"),
         Brightness { percent } => format!("set brightness to {percent}%"),
     }
@@ -376,12 +356,12 @@ impl Chat {
                 let started = match &command {
                     Command::Open(open) => {
                         live.status = Some(format!("Opening {}…", open.name));
-                        Started::launch(d, &open.id)?
+                        Started::start(d, &open.id, open.fresh)?
                     }
                     _ => {
                         let reply = self.step(d, i, &command, clause)?;
                         live.status = Some(reply.clone());
-                        Started { key, before: Vec::new(), at: Instant::now(), tab: None, reply }
+                        Started { key, fresh:false, class:None, before: Vec::new(), at: Instant::now(), tab: None, reply }
                     }
                 };
                 self.started.push(started);
@@ -427,7 +407,7 @@ impl Chat {
         let Some(tab) = tab else {
             // Don't hold up the next command until the app is ready.
             self.recent = Some(started.copy());
-            return Ok(format!("Opening {name}."));
+            return Ok(if started.fresh {format!("Requested a new {name} window.")} else {format!("Opening {name}.")});
         };
         // Large apps need a while, and moving needs their window.
         let Some(id) = started.wait(d, Duration::from_secs(12))? else {
@@ -443,17 +423,21 @@ impl Chat {
 
     fn step(&mut self, d: &mut impl Desktop, i: usize, command: &Command, clause: &[String]) -> Result<String> {
         match command {
-            Command::Open(Open { id, name, tab, .. }) => {
+            Command::Open(Open { id, name, tab, fresh, .. }) => {
                 let started = match self.started.get(i) {
-                    Some(s) if s.key == *id => s.copy(),
-                    _ => Started::launch(d, id)?,
+                    Some(s) if s.key == *id && (!*fresh || s.fresh || s.window(d,false)?.is_some_and(|w| !s.before.contains(&w.id))) => s.copy(),
+                    _ => Started::start(d, id, *fresh)?,
                 };
                 self.opened(d, id, name, *tab, &started)
             }
             Command::Tab(tab) => {
                 d.send(Ipc::FocusWorkspace { reference: WorkspaceReferenceArg::Index(*tab) })?;
                 let got = d.tab(None)?.unwrap_or(*tab);
-                Ok(format!("Switched to {}.", tab_name(*tab, got)))
+                self.last = None;
+                self.recent = None;
+                let label = tab_name(*tab, got);
+                let label = if clause.iter().any(|w|w=="tab"){label}else{label.replace("tab","workspace")};
+                Ok(format!("Switched to {label}."))
             }
             Command::Move { it, tab } => {
                 if *it {
@@ -471,6 +455,27 @@ impl Chat {
 
     /// Answers a finished text. Commands that already ran are not repeated.
     fn answer(&mut self, d: &mut impl Desktop, text: &str) -> Result<String> {
+        if let Some(reply) = crate::plugins::answer(text) {
+            self.started.clear();
+            self.pending_scan = None;
+            self.choices.clear();
+            return Ok(reply);
+        }
+        let choices = std::mem::take(&mut self.choices);
+        if !choices.is_empty() {
+            let index = match text.trim().to_lowercase().trim_end_matches(['.', '!']) {
+                "first" | "the first one" | "first one" => Some(1),
+                "second" | "the second one" | "second one" => Some(2),
+                "third" | "the third one" | "third one" => Some(3),
+                n => n.parse::<usize>().ok(),
+            };
+            if let Some(i) = index {
+                let (id, fresh) = i.checked_sub(1).and_then(|i| choices.get(i)).ok_or("Choose a number from the list.")?;
+                let app = d.apps()?.into_iter().find(|a| a.id==*id).ok_or("That app is no longer installed.")?;
+                let started = Started::start(d,id,*fresh)?;
+                return self.opened(d,id,&app.name,None,&started);
+            }
+        }
         if let Some(operation) = operations::parse(text) {
             self.pending_scan = None;
             let started = std::mem::take(&mut self.started);
@@ -486,7 +491,7 @@ impl Chat {
             Some(_) => true,
             None => false,
         };
-        if apps.is_empty() || !ours {
+        if !ours {
             self.started.clear();
             return self.turn(d, text);
         }
@@ -617,24 +622,7 @@ impl Chat {
                 if ws.is_empty() {
                     return Ok("No windows are open.".into());
                 }
-                return Ok(ws
-                    .iter()
-                    .map(|w| {
-                        format!(
-                            "{} #{}{}",
-                            app_label(w),
-                            w.id,
-                            if w.focused {
-                                " (focused)"
-                            } else if w.minimized {
-                                " (minimized)"
-                            } else {
-                                ""
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "));
+                return Ok(window_names::summary(&ws,&d.apps()?,true));
             }
             _ => {}
         }
@@ -646,6 +634,11 @@ impl Chat {
             .find_map(|prefix| cmd.strip_prefix(prefix));
         let phrase = polite.map(|s| s.trim_end_matches('?')).unwrap_or(cmd);
         let phrase = phrase.strip_prefix("please ").unwrap_or(phrase);
+        let phrase = phrase.strip_suffix(" please").unwrap_or(phrase);
+        let question = phrase.trim_end_matches('?');
+        if !legacy && window_names::inventory(question) {
+            return Ok(window_names::summary(&d.windows()?, &d.apps()?, !question.contains("how many") && !question.starts_with("count ")));
+        }
         if !legacy && let Some(command) = desktop_commands::parse(phrase) {
             match command {
                 CommandKind::Direction { right, steps } => {
@@ -656,7 +649,9 @@ impl Chat {
                 CommandKind::Layout(floating) => return desktop_commands::layout(d, floating),
                 CommandKind::Scan(name) => {
                     let ws = d.windows()?;
-                    let id = window_id(name, &ws, true)?;
+                    let apps=d.apps()?;
+                    let id = window_names::choose(name,&ws,&apps,self.last)?;
+                    let label=window_names::label(ws.iter().find(|w|w.id==id).ok_or("Window closed.")?,&apps);
                     if ws.iter().any(|w| w.id == id && w.minimized) {
                         return Err("Restore that window before scanning.".into());
                     }
@@ -668,7 +663,7 @@ impl Chat {
                             .and_then(|u| u.host_str().map(str::to_owned))
                             .ok_or("Invalid API endpoint.")?;
                         let question = format!(
-                            "Send {} characters of OCR text from window #{id} to {} at {host}? Type yes or no.",
+                            "Send {} characters of OCR text from {label} to {} at {host}? Type yes or no.",
                             text.chars().count(),
                             provider.0.model
                         );
@@ -679,7 +674,7 @@ impl Chat {
                 }
             }
         }
-        if conversational(greeting) {
+        if conversational(greeting) && window_names::focus_query(phrase).is_none() {
             return self.conversation.ask(text);
         }
         if legacy {
@@ -697,8 +692,25 @@ impl Chat {
         }
         let action = if let Some(a) = follow_up(phrase, self.last)? {
             a
-        } else if let Some(name) = phrase.strip_prefix("focus ") {
-            named_focus(name, &d.windows()?)?
+        } else if let Some(name) = window_names::focus_query(phrase) {
+            let windows = d.windows()?;
+            let apps = d.apps()?;
+            Action::Focus { id: window_names::choose(name, &windows, &apps, self.last)? }
+        } else if let Some(("open"|"launch"|"start"|"run",name))=phrase.split_once(' ') {
+            let name = name.strip_prefix("a ").or_else(|| name.strip_prefix("the ")).unwrap_or(name);
+            let fresh = ["new ", "another ", "fresh "].iter().find_map(|p|name.strip_prefix(p));
+            let key = live::squash(fresh.unwrap_or(name));
+            let matches:Vec<_> = d.apps()?.into_iter().filter(|a|live::squash(&a.name)==key
+                || key=="terminal" && a.categories.iter().any(|c|c=="TerminalEmulator")).collect();
+            if matches.len()>1 {
+                let mut reply = String::from("Which app should I open? Reply with its number.");
+                for (i,app) in matches.into_iter().enumerate() {
+                    reply.push_str(&format!("\n{}. {} ({})",i+1,app.name,app.id.trim_end_matches(".desktop")));
+                    self.choices.push((app.id, fresh.is_some()));
+                }
+                return Ok(reply);
+            }
+            return Ok(format!("I couldn't match “{name}” to an installed app. Try its launcher name."));
         } else if let Some(a) = preview::native(d, phrase)? {
             a
         } else {
@@ -720,7 +732,7 @@ impl Chat {
                 .map_err(|_| "I couldn't match that to a command. Type help for examples.")?;
             return Ok(format!(
                 "Preview only. I would {}. Nothing was changed.",
-                describe(&proposal)
+                describe(&proposal,&d.windows()?,&d.apps()?)
             ));
         };
         self.last = None;
@@ -744,6 +756,7 @@ impl Chat {
             _ => return Err("That action isn't enabled in chat.".into()),
         };
         let action = dispatch(d, action, EXECUTE)?;
+        let apps = d.apps().unwrap_or_default();
         let start = Instant::now();
         loop {
             let ws = d.windows()?;
@@ -751,10 +764,10 @@ impl Chat {
                 .iter()
                 .find(|w| w.id == id)
                 .ok_or("That window is no longer open.")?;
-            let name = app_label(w);
+            let name = window_names::label(w,&apps);
             let reply = match action {
                 Action::Focus { .. } if w.focused && !w.minimized => {
-                    Some(format!("{name} is focused."))
+                    Some(format!("Focused {name}."))
                 }
                 Action::Minimize { .. } if w.minimized => Some(format!("Minimized {name}.")),
                 Action::Floating { enabled, .. } if w.floating == enabled => Some(format!(
@@ -763,8 +776,8 @@ impl Chat {
                 )),
                 // Ferron IPC doesn't expose these state flags.
                 Action::Maximize { .. } | Action::Fullscreen { .. } => Some(format!(
-                    "Sent the request to {} ({name}).",
-                    describe(&action)
+                    "Requested to {}.",
+                    describe(&action,&ws,&apps)
                 )),
                 _ => None,
             };
@@ -775,7 +788,7 @@ impl Chat {
             if start.elapsed() >= Duration::from_secs(1) {
                 return Ok(format!(
                     "I couldn't verify the request to {}.",
-                    describe(&action)
+                    describe(&action,&ws,&apps)
                 ));
             }
             std::thread::sleep(Duration::from_millis(40));
@@ -952,13 +965,17 @@ mod tests {
             Ok(self.windows.clone())
         }
         fn apps(&mut self) -> Result<Vec<ferron_ai::App>> {
-            Ok([("vscode", "Visual Studio Code"), ("org.mozilla.firefox", "Firefox")]
-                .map(|(id, name)| ferron_ai::App { id: format!("{id}.desktop"), name: name.into() })
+            Ok([("vscode", "Visual Studio Code"), ("org.mozilla.firefox", "Firefox"), ("io.example.Orbit", "Orbit Sketch"), ("Alacritty", "Terminal")]
+                .map(|(id, name)| ferron_ai::App { id: format!("{id}.desktop"), name: name.into(), ..Default::default() })
                 .into())
         }
         fn send(&mut self, action: Ipc) -> Result<()> {
             self.events.push(match action {
                 Ipc::MoveWindowToWorkspace { window_id, reference, .. } => format!("move {window_id:?} {reference:?}"),
+                Ipc::FocusWindow { id } => {
+                    for w in &mut self.windows { w.focused = w.id==id; }
+                    format!("focus {id}")
+                }
                 Ipc::MinimizeWindow { id } => {
                     self.windows.iter_mut().find(|w| w.id == id).unwrap().minimized = true;
                     format!("minimize {id}")
@@ -967,6 +984,10 @@ mod tests {
             });
             Ok(())
         }
+        fn launch_new(&mut self, id:&str) -> Result<()> {
+            self.events.push("new".into());
+            self.launch(id)
+        }
         fn launch(&mut self, id: &str) -> Result<()> {
             self.events.push(format!("open {id}"));
             for w in &mut self.windows {
@@ -974,7 +995,7 @@ mod tests {
             }
             self.windows.push(Target {
                 id: self.windows.len() as u64 + 1,
-                app_id: Some(if id == "vscode.desktop" { "code" } else { "firefox" }.into()),
+                app_id: Some(match id { "vscode.desktop"=>"code", "org.mozilla.firefox.desktop"=>"firefox", other=>other.trim_end_matches(".desktop") }.into()),
                 title: None,
                 workspace: Some(1),
                 focused: true,
@@ -1035,7 +1056,7 @@ mod tests {
         assert_eq!(d.events, ["open org.mozilla.firefox.desktop", "open vscode.desktop"]);
         assert!(chat.live(&mut d, text, true).unwrap().complete);
         let reply = chat.answer(&mut d, text).unwrap();
-        assert_eq!(reply, "Opening Firefox. Opening Visual Studio Code. Minimized code.");
+        assert_eq!(reply, "Opening Firefox. Opening Visual Studio Code. Minimized Visual Studio Code.");
         assert_eq!(d.events[2..], ["minimize 2"]);
     }
 
@@ -1072,6 +1093,42 @@ mod tests {
         assert_eq!(lines[0], r#"{"status":"Opening Visual Studio Code…","complete":false}"#);
         assert_eq!(lines[1], r#""Opening Visual Studio Code.""#);
         assert_eq!(d.events.len(), 1);
+    }
+
+    #[test]
+    fn catalog_windows_and_workspace_language() {
+        let (mut chat,mut d)=(Chat::default(),Fake::default());
+        chat.answer(&mut d,"open Orbit Sketch").unwrap();
+        chat.answer(&mut d,"open terminal").unwrap();
+        chat.answer(&mut d,"open new terminal").unwrap();
+        assert_eq!(d.events,["open io.example.Orbit.desktop","open Alacritty.desktop","new","open Alacritty.desktop"]);
+        d.windows[1].title=Some("Codex".into());
+        d.windows[2].title=Some("btop".into());
+        assert_eq!(chat.answer(&mut d,"how many apps are opened?").unwrap(),"2 apps are open across 3 windows.");
+        assert!(chat.answer(&mut d,"the other one").unwrap().contains("Codex"));
+        assert!(chat.answer(&mut d,"switch to the other terminal").unwrap().contains("btop"));
+        assert!(chat.answer(&mut d,"focus Codex").unwrap().contains("Codex"));
+        assert!(chat.answer(&mut d,"focus the second terminal").unwrap().contains("btop"));
+        let list=chat.answer(&mut d,"what apps are open?").unwrap();
+        assert!(list.contains("Terminal — Codex") && !list.contains('#'));
+        for phrase in ["switching to 2 workspace","switch to the second workspace","workspace 2","go to 2nd desktop","take me to workspace two"] {
+            assert_eq!(chat.answer(&mut d,phrase).unwrap(),"Switched to workspace 2.", "{phrase}");
+        }
+    }
+
+    #[test]
+    fn preview_uses_the_title_and_does_not_expose_the_id() {
+        let mut d=Fake::default();
+        d.launch("Alacritty.desktop").unwrap();
+        d.windows[0].title=Some("btop".into());
+        d.windows[0].id=57;
+        let apps=d.apps().unwrap();
+        assert_eq!(describe(&Action::Focus{id:57}, &d.windows,&apps),"focus Terminal — btop");
+        let mut chat=Chat::default();
+        let count=d.events.len();
+        let response=chat.answer(&mut d,"open imaginaryapp").unwrap();
+        assert!(!response.contains("Preview"));
+        assert_eq!(d.events.len(),count);
     }
 
     #[test]

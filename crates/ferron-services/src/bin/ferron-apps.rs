@@ -83,10 +83,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             )?;
             Ok(())
         }
-        Some("--launch-application") => {
+        Some(flag @ ("--launch-application" | "--new-window")) => {
             let desktop_id = args.next().ok_or("missing desktop ID")?;
             leave_caller_cgroup(&desktop_id);
-            ApplicationManager::new().launch_application(&desktop_id)?;
+            ApplicationManager::new().launch_window(&desktop_id, flag == "--new-window")?;
             Ok(())
         }
         _ => Err("expected an application command".into()),

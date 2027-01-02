@@ -13,6 +13,8 @@ use std::{
 
 #[path = "island_voice.rs"]
 pub(super) mod voice;
+#[path = "../../../../os/ferron-ai/src/plugin_catalog.rs"]
+mod plugin_catalog;
 #[path = "island_answer.rs"]
 mod answer;
 
@@ -289,7 +291,10 @@ pub(super) fn install(
                 app.island_ai.busy = false;
                 if let Some(island) = app.island.as_mut() {
                     if !island.closing && island.power.is_none() {
-                        app.island_ai.voice.speak(&reply);
+                        // Keep inbox headers out of speech providers and shared speakers.
+                        if !plugin_catalog::installed().iter().any(|p| p.responds(&island.question)) {
+                            app.island_ai.voice.speak(&reply);
+                        }
                     }
                     island.question.clear();
                     island.unread = island.closing || island.power.is_some();

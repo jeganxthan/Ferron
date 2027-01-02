@@ -21,10 +21,16 @@ pub enum Action {
     Brightness { percent: u8 },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct App {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing)]
+    pub startup_wm_class: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub categories: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub executable: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -68,6 +74,7 @@ pub trait Desktop {
     fn apps(&mut self) -> Result<Vec<App>>;
     fn send(&mut self, action: Ipc) -> Result<()>;
     fn launch(&mut self, id: &str) -> Result<()>;
+    fn launch_new(&mut self, id: &str) -> Result<()> { self.launch(id) }
     /// The position of a window's tab, or of the focused one. Unknown by default.
     fn tab(&mut self, _window: Option<u64>) -> Result<Option<u8>> {
         Ok(None)
@@ -156,18 +163,10 @@ impl Desktop for Ferron {
             .map(|w| w.idx))
     }
     fn launch(&mut self, id: &str) -> Result<()> {
-        // Launchers can pass standard streams to long-lived children. Never wait for pipe EOF.
-        let status = Command::new("ferron-apps")
-            .args(["--launch-application", id])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("Application launch failed: {status}"))
-        }
+        launch_entry("--launch-application", id)
+    }
+    fn launch_new(&mut self, id: &str) -> Result<()> {
+        launch_entry("--new-window", id)
     }
     fn volume(&mut self, percent: u8) -> Result<()> {
         run(
@@ -182,6 +181,21 @@ impl Desktop for Ferron {
             &["--class=backlight", "set", &format!("{percent}%")],
         )
         .map(drop)
+    }
+}
+
+fn launch_entry(flag: &str, id: &str) -> Result<()> {
+    // Launchers can pass standard streams to long-lived children. Never wait for pipe EOF.
+    let status = Command::new("ferron-apps")
+        .args([flag, id])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Application launch failed: {status}"))
     }
 }
 
