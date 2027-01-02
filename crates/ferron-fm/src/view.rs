@@ -13,6 +13,7 @@ use crate::model::{Browser, Entry, TextField};
 use crate::places::Sections;
 use crate::theme::Palette;
 use crate::usage::Session;
+use crate::model::SortKey;
 
 // Logical pixels.
 pub const ROW: i32 = 30;
@@ -34,12 +35,20 @@ pub enum Hit {
     Row(usize),
     Size(usize),
     Usage,
+    Sort(SortKey),
+    /// The menu around its items.
+    MenuBody,
+    MenuItem(usize),
 }
 
 #[derive(Default)]
 pub struct Hits(Vec<(Rect, Hit)>);
 
 impl Hits {
+    pub fn push(&mut self, area: Rect, hit: Hit) {
+        self.0.push((area, hit));
+    }
+
     pub fn areas(&self) -> impl Iterator<Item = &(Rect, Hit)> {
         self.0.iter()
     }
@@ -220,6 +229,21 @@ fn usage_tree(
     fonts.draw(cv, s(PAD), h - s(10), small, color, &status);
 }
 
+/// Where the file list starts, in logical pixels.
+pub fn list_left(width: i32) -> i32 {
+    if width >= 620 { SIDEBAR } else { 0 }
+}
+
+/// The bottom of the row on screen line `line`, in logical pixels.
+pub fn row_bottom(line: i32) -> i32 {
+    HEADER + COLUMNS + ROW * (line + 1)
+}
+
+/// Whether a point, in logical pixels, is among the files.
+pub fn in_list(x: i32, y: i32, width: i32, height: i32) -> bool {
+    x >= list_left(width) && y >= HEADER + COLUMNS && y < height - FOOTER
+}
+
 pub fn draw(
     cv: &mut Canvas<'_>,
     fonts: &mut Fonts,
@@ -236,7 +260,7 @@ pub fn draw(
     let mut hits = Hits::default();
     cv.clear(colors.base);
 
-    let side = if w >= s(620) { s(SIDEBAR) } else { 0 };
+    let side = s(list_left(w / scale));
     let body = h - s(HEADER + FOOTER);
     cv.fill_rect(Rect::new(0, 0, w, s(HEADER)), colors.bar);
     cv.fill_rect(Rect::new(0, s(HEADER), side, body), colors.bar);
@@ -352,14 +376,27 @@ pub fn draw(
     let date_x = (list >= s(440)).then(|| kind_x.unwrap_or(size_x) - s(DATE));
     let name_end = date_x.or(kind_x).unwrap_or(size_x) - s(12);
     let head = s(HEADER + 18);
-    fonts.draw(cv, side + s(PAD), head, small, colors.dim, "Name");
-    if let Some(x) = date_x {
-        fonts.draw(cv, x, head, small, colors.dim, "Date modified");
+    let columns = [
+        (Some(side + s(PAD)), name_end, "Name", SortKey::Name),
+        (date_x, kind_x.unwrap_or(size_x) - s(12), "Date modified", SortKey::Modified),
+        (kind_x, size_x - s(12), "Type", SortKey::Type),
+        (Some(size_x), w - s(8), "Size", SortKey::Size),
+    ];
+    for (x, end, title, key) in columns {
+        let Some(x) = x else { continue };
+        let sorted = b.sort.key == key;
+        let color = if sorted { colors.text } else { colors.dim };
+        fonts.draw(cv, x, head, small, color, title);
+        if sorted {
+            // A small triangle: up for ascending.
+            let left = x + fonts.measure(small, title).0 + s(6);
+            for i in 0..4 {
+                let half = if b.sort.descending { 3 - i } else { i };
+                cv.fill_rect(Rect::new(left + s(3 - half), head - s(7 - i), s(2 * half + 1), s(1)), color);
+            }
+        }
+        hits.0.push((Rect::new(x - s(6), s(HEADER), end - x + s(6), s(COLUMNS)), Hit::Sort(key)));
     }
-    if let Some(x) = kind_x {
-        fonts.draw(cv, x, head, small, colors.dim, "Type");
-    }
-    fonts.draw(cv, size_x, head, small, colors.dim, "Size");
 
     let now = SystemTime::now();
     let top = s(HEADER + COLUMNS);

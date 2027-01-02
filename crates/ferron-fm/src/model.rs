@@ -1,5 +1,6 @@
 //! What the window shows, with no Wayland or drawing in it.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
@@ -22,11 +23,72 @@ pub struct Request {
     pub dir: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortKey {
+    Name,
+    Modified,
+    Type,
+    Size,
+}
+
+#[derive(Clone, Copy)]
+pub struct Sort {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+/// Names in the order a person would put them: `file2` before `file10`.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a, b);
+    loop {
+        let (Some(c), Some(d)) = (x.chars().next(), y.chars().next()) else {
+            return x.len().cmp(&y.len()).then_with(|| a.cmp(b));
+        };
+        if c.is_ascii_digit() && d.is_ascii_digit() {
+            let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+            let (i, j) = (digits(x), digits(y));
+            let (m, n) = (x[..i].trim_start_matches('0'), y[..j].trim_start_matches('0'));
+            let order = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+            if order != Ordering::Equal {
+                return order;
+            }
+            (x, y) = (&x[i..], &y[j..]);
+        } else if c != d {
+            return c.cmp(&d);
+        } else {
+            (x, y) = (&x[c.len_utf8()..], &y[d.len_utf8()..]);
+        }
+    }
+}
+
+fn extension(entry: &Entry) -> &str {
+    match entry.key.rfind('.') {
+        Some(dot) if dot > 0 => &entry.key[dot + 1..],
+        _ => "",
+    }
+}
+
+/// Folders stay above files whichever way round the order is.
+fn compare(a: &Entry, b: &Entry, sort: Sort) -> Ordering {
+    let by = match sort.key {
+        SortKey::Name => natural(&a.key, &b.key),
+        SortKey::Modified => a.modified.cmp(&b.modified),
+        SortKey::Type => extension(a).cmp(extension(b)),
+        // A folder's own size says nothing about what is in it.
+        SortKey::Size if a.is_dir => Ordering::Equal,
+        SortKey::Size => a.size.cmp(&b.size),
+    };
+    let by = if sort.descending { by.reverse() } else { by };
+    b.is_dir.cmp(&a.is_dir).then(by).then_with(|| natural(&a.key, &b.key))
+}
+
 enum Step {
     Open,
     Back,
     Forward,
     Reload,
+    /// A reload nobody asked for, which must leave everything as it was.
+    Refresh,
 }
 
 struct Pending {
@@ -54,7 +116,6 @@ pub fn read_entries(dir: &Path) -> io::Result<Vec<Entry>> {
         let key = label.to_lowercase();
         entries.push(Entry { name, label, key, is_dir, size, modified });
     }
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.key.cmp(&b.key)));
     Ok(entries)
 }
 
@@ -80,6 +141,7 @@ pub struct Browser {
     pub query: String,
     pub selected: usize,
     pub show_hidden: bool,
+    pub sort: Sort,
     pub error: Option<String>,
     entries: Vec<Entry>,
     visible: Vec<usize>,
@@ -101,6 +163,7 @@ impl Browser {
             query: String::new(),
             selected: 0,
             show_hidden: false,
+            sort: Sort { key: SortKey::Name, descending: false },
             error: None,
             entries: Vec::new(),
             visible: Vec::new(),
@@ -142,7 +205,7 @@ impl Browser {
     }
 
     pub fn loading(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| !matches!(p.step, Step::Reload))
+        self.pending.as_ref().is_some_and(|p| !matches!(p.step, Step::Reload | Step::Refresh))
     }
 
     /// The folder to read next, once.
@@ -157,7 +220,7 @@ impl Browser {
     fn ask(&mut self, dir: PathBuf, step: Step, select: Option<OsString>) {
         self.last_id += 1;
         // Cleared now: what is typed while loading belongs to the new folder.
-        if !matches!(step, Step::Reload) {
+        if !matches!(step, Step::Reload | Step::Refresh) {
             self.query.clear();
         }
         self.error = None;
@@ -185,6 +248,9 @@ impl Browser {
         };
         let from = Place { dir: self.dir.clone(), selected: self.selected_name() };
         let keep = self.selected;
+        let refresh = matches!(pending.step, Step::Refresh);
+        // What is chosen now, not what was when the read was asked for.
+        let chosen = refresh.then(|| (self.selected_name(), self.marked.take()));
         match pending.step {
             Step::Open if self.dir != pending.dir => {
                 self.back.push(from);
@@ -210,6 +276,18 @@ impl Browser {
         }
         if let Some(name) = pending.select {
             self.select_name(&name);
+        }
+        if let Some((name, mut marked)) = chosen {
+            self.selected = keep.min(self.visible.len().saturating_sub(1));
+            if let Some(name) = name {
+                self.select_name(&name);
+            }
+            if let Some(marked) = &mut marked {
+                let there: HashSet<&OsString> = self.visible.iter().map(|&i| &self.entries[i].name).collect();
+                marked.retain(|n| there.contains(n));
+            }
+            self.marked = marked;
+            self.anchor = self.selected;
         }
         changed
     }
@@ -249,6 +327,39 @@ impl Browser {
         }
         let select = select.or_else(|| self.selected_name());
         self.ask(self.dir.clone(), Step::Reload, select);
+    }
+
+    /// Reads the folder again because it changed. False if a read is already
+    /// on its way, which may have missed the change.
+    pub fn refresh(&mut self) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.ask(self.dir.clone(), Step::Refresh, None);
+        true
+    }
+
+    pub fn is_refresh(&self, id: u64) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.id == id && matches!(p.step, Step::Refresh))
+    }
+
+    /// Sorts by `key`, or turns the order round if already sorted by it. The
+    /// same rows stay chosen.
+    pub fn sort_by(&mut self, key: SortKey) {
+        let descending = if self.sort.key == key {
+            !self.sort.descending
+        } else {
+            // Newest and largest first is what those are looked at for.
+            matches!(key, SortKey::Modified | SortKey::Size)
+        };
+        self.sort = Sort { key, descending };
+        let (name, marked) = (self.selected_name(), self.marked.take());
+        self.refilter();
+        if let Some(name) = name {
+            self.select_name(&name);
+        }
+        self.marked = marked;
+        self.anchor = self.selected;
     }
 
     pub fn push_query(&mut self, text: &str) {
@@ -350,7 +461,8 @@ impl Browser {
             .filter(|(_, e)| hidden || !e.key.starts_with('.'))
             .filter_map(|(i, e)| rank(&e.key, &query).map(|r| (r, i)))
             .collect();
-        // Stable, so folders stay first within a rank.
+        found.sort_by(|a, b| compare(&self.entries[a.1], &self.entries[b.1], self.sort));
+        // Stable, so the chosen order holds within a rank.
         found.sort_by_key(|&(r, _)| r);
         self.visible = found.into_iter().map(|(_, i)| i).collect();
         self.selected = 0;
@@ -606,6 +718,38 @@ mod tests {
         assert_eq!(b.selection().len(), 4);
         b.push_query("m");
         assert_eq!((b.marked(), b.selection().len()), (None, 1));
+    }
+
+    #[test]
+    fn names_sort_as_a_person_would() {
+        let mut names = ["f10", "f2", "f02", "a", "f2b", "é1"];
+        names.sort_by(|a, b| natural(a, b));
+        assert_eq!(names, ["a", "f02", "f2", "f2b", "f10", "é1"]);
+    }
+
+    #[test]
+    fn sorting_and_refreshing_keep_what_is_chosen() {
+        let tree = Tree::new("sort");
+        let mut b = open(&tree.0);
+        b.toggle_mark(1);
+        let chosen = b.selection();
+        let names = |b: &Browser| (0..b.len()).map(|i| b.row(i).unwrap().label.clone()).collect::<Vec<_>>();
+        let before = names(&b);
+        b.sort_by(SortKey::Name);
+        let mut after = b.selection();
+        after.sort();
+        let mut sorted = chosen.clone();
+        sorted.sort();
+        assert_eq!(after, sorted);
+        assert_ne!(names(&b), before);
+        assert!(b.refresh());
+        assert!(!b.loading() && !b.refresh());
+        let request = b.take_request().unwrap();
+        assert!(b.is_refresh(request.id));
+        assert!(!b.loaded(request.id, read_entries(&request.dir)));
+        let mut again = b.selection();
+        again.sort();
+        assert_eq!(again, sorted);
     }
 
     #[test]

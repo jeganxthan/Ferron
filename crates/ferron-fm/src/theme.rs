@@ -19,6 +19,8 @@ pub struct Palette {
     pub dim: Color,
     pub folder: Color,
     pub error: Color,
+    /// Opaque: the menu lies over text.
+    pub menu: Color,
 }
 
 impl Palette {
@@ -35,6 +37,7 @@ impl Palette {
                 dim: Color::rgb(165, 171, 183),
                 folder: Color::rgb(108, 160, 235),
                 error: Color::rgb(240, 130, 120),
+                menu: Color::rgb(30, 32, 37),
             },
             ThemeKind::White => Self {
                 // Dark text needs more behind it than light text does.
@@ -47,6 +50,7 @@ impl Palette {
                 dim: Color::rgb(78, 85, 99),
                 folder: Color::rgb(40, 100, 200),
                 error: Color::rgb(180, 45, 35),
+                menu: Color::rgb(250, 250, 252),
             },
         }
     }

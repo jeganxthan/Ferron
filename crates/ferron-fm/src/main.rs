@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod dnd;
+mod menu;
 mod format;
 mod model;
 mod ops;
@@ -9,6 +10,7 @@ mod places;
 mod theme;
 mod usage;
 mod view;
+mod watch;
 
 use std::path::Path;
 use std::collections::HashMap;
@@ -27,7 +29,9 @@ use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
 use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
-use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop::generic::Generic;
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
@@ -50,7 +54,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use model::{Browser, Entry, Request, Swipe, SwipeTracker, TextField};
+use model::{Browser, Entry, Request, SortKey, Swipe, SwipeTracker, TextField};
 use theme::Palette;
 
 /// How long after the last frame the buffers are freed.
@@ -60,6 +64,9 @@ const WHEEL_ROWS: f64 = 3.0;
 
 // Linux input button codes.
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+/// Changes in a folder are gathered for this long before it is read again.
+const SETTLE: Duration = Duration::from_millis(300);
 const BTN_SIDE: u32 = 0x113;
 const BTN_EXTRA: u32 = 0x114;
 const BTN_FORWARD: u32 = 0x115;
@@ -179,6 +186,10 @@ struct App {
     drop_hover: Option<PathBuf>,
     /// Another app's drop that is still being read.
     dropping: Option<DragOffer>,
+    menu: Option<menu::Menu>,
+    watcher: Option<watch::Watcher>,
+    /// A refresh is waiting for the changes to settle.
+    refresh_due: bool,
 }
 
 impl App {
@@ -211,6 +222,7 @@ impl App {
 
     fn navigate(&mut self, go: impl FnOnce(&mut Browser)) {
         self.usage = None;
+        self.menu = None;
         go(&mut self.browser);
         if self.browser.loading() {
             self.stop_sizing();
@@ -329,8 +341,23 @@ impl App {
 
     fn click(&mut self, x: i32, y: i32, time: u32, serial: u32) {
         self.press = None;
-        let Some(hit) = self.hits.at(x * self.scale, y * self.scale).cloned() else { return };
+        let hit = self.hits.at(x * self.scale, y * self.scale).cloned();
+        if self.menu.is_some() {
+            match hit {
+                Some(view::Hit::MenuItem(index)) => self.choose(index),
+                Some(view::Hit::MenuBody) => {}
+                // A click elsewhere only closes the menu.
+                _ => {
+                    self.menu = None;
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
+        let Some(hit) = hit else { return };
         match hit {
+            view::Hit::Sort(key) => self.sort_by(key),
+            view::Hit::MenuBody | view::Hit::MenuItem(_) => {}
             view::Hit::Usage => {
                 if self.usage.is_some() {
                     self.close_usage();
@@ -385,6 +412,32 @@ impl App {
         }
     }
 
+    /// Re-reads the folder once a burst of changes is over.
+    fn folder_changed(&mut self) {
+        if !self.watcher.as_ref().is_some_and(watch::Watcher::changed) || self.refresh_due {
+            return;
+        }
+        let timer = Timer::from_duration(SETTLE);
+        self.refresh_due = self
+            .loop_handle
+            .insert_source(timer, |_, _, app: &mut App| {
+                if app.browser.refresh() {
+                    app.refresh_due = false;
+                    TimeoutAction::Drop
+                } else {
+                    TimeoutAction::ToDuration(SETTLE)
+                }
+            })
+            .is_ok();
+    }
+
+    fn sort_by(&mut self, key: SortKey) {
+        self.rename = None;
+        self.last_click = None;
+        self.browser.sort_by(key);
+        self.changed();
+    }
+
     /// Reads a folder on its own thread, so a hung drive blocks nothing else.
     fn read(&self, request: Request) {
         let sender = self.sender.clone();
@@ -397,11 +450,32 @@ impl App {
     fn message(&mut self, message: Message) {
         match message {
             Message::Loaded(id, result) => {
-                if self.browser.loaded(id, result) {
+                let quiet = self.browser.is_refresh(id);
+                let before = self.menu.is_some().then(|| self.browser.selection());
+                let changed = self.browser.loaded(id, result);
+                if let Some(watcher) = &mut self.watcher {
+                    watcher.watch(&self.browser.dir);
+                }
+                // A menu must not act on other files than it was opened on.
+                if changed || before.is_some_and(|b| b != self.browser.selection()) {
+                    self.menu = None;
+                }
+                if changed {
                     self.scroll = 0.0;
                     self.rename = None;
                     self.sizes.clear();
                     self.window.set_title(self.browser.dir.display().to_string());
+                }
+                if quiet {
+                    // Stay where the user has scrolled to; rows may have moved.
+                    self.press = None;
+                    let renaming = self.rename.as_ref().map(|(p, _)| p);
+                    if renaming.is_some() && renaming != self.browser.selected_path().as_ref() {
+                        self.rename = None;
+                    }
+                    self.clamp_scroll();
+                    self.dirty = true;
+                    return;
                 }
                 self.changed();
                 if self.name_next.is_some() && self.name_next == self.browser.selected_path() {
@@ -649,6 +723,16 @@ impl App {
         self.dirty = true;
     }
 
+    /// The menu for the selected row, opened from the keyboard.
+    fn key_menu(&mut self) {
+        let row = self.browser.selected;
+        let line = row.saturating_sub(self.scroll as usize) as i32;
+        let x = (view::list_left(self.width as i32) + 60) * self.scale;
+        let y = view::row_bottom(line) * self.scale;
+        let row = (row < self.browser.len()).then_some(row);
+        self.open_menu(x, y, row);
+    }
+
     fn activate(&mut self) {
         let Some(path) = self.browser.selected_path() else { return };
         if self.browser.row(self.browser.selected).is_some_and(|e| e.is_dir) {
@@ -673,10 +757,15 @@ impl App {
             upper @ 0x41..=0x5a => Keysym::new(upper + 0x20),
             _ => event.keysym,
         };
+        if self.menu.is_some() && self.menu_key(sym) {
+            return;
+        }
         if self.usage.is_some() {
             return self.usage_key(sym);
         }
         match sym {
+            Keysym::Menu => return self.key_menu(),
+            Keysym::F10 if shift => return self.key_menu(),
             Keysym::u if ctrl => return self.open_usage(),
             Keysym::n if ctrl && shift => return self.new_folder(),
             Keysym::a if ctrl => self.browser.select_all(),
@@ -746,6 +835,17 @@ impl App {
 
     fn pointer_event(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {
         match event.kind {
+            PointerEventKind::Motion { .. } if self.menu.is_some() => {
+                let (x, y) = (event.position.0 as i32, event.position.1 as i32);
+                let hover = match self.hits.at(x * self.scale, y * self.scale) {
+                    Some(view::Hit::MenuItem(index)) => Some(*index),
+                    _ => None,
+                };
+                if let Some(menu) = self.menu.as_mut().filter(|m| m.hover != hover) {
+                    menu.hover = hover;
+                    self.dirty = true;
+                }
+            }
             PointerEventKind::Motion { .. } => self.drag_motion(event.position.0, event.position.1, qh),
             PointerEventKind::Release { button: BTN_LEFT, .. } => {
                 if let Some(press) = self.press.take()
@@ -761,10 +861,30 @@ impl App {
                 BTN_SIDE | BTN_BACK if self.usage.is_some() => self.close_usage(),
                 BTN_SIDE | BTN_BACK => self.navigate(Browser::go_back),
                 BTN_EXTRA | BTN_FORWARD => self.navigate(Browser::go_forward),
+                BTN_RIGHT => {
+                    let (x, y) = (event.position.0 as i32 * self.scale, event.position.1 as i32 * self.scale);
+                    let hit = self.hits.at(x, y).cloned();
+                    let reopen = self.menu.take().is_some();
+                    self.dirty |= reopen;
+                    match hit {
+                        Some(view::Hit::Row(row) | view::Hit::Size(row)) => self.open_menu(x, y, Some(row)),
+                        // The header and sidebar have no menu.
+                        None if view::in_list(
+                            event.position.0 as i32,
+                            event.position.1 as i32,
+                            self.width as i32,
+                            self.height as i32,
+                        ) => {
+                            self.open_menu(x, y, None);
+                        }
+                        _ => {}
+                    }
+                }
                 BTN_LEFT => self.click(event.position.0 as i32, event.position.1 as i32, time, serial),
                 _ => {}
             },
             PointerEventKind::Axis { time, horizontal, vertical, source } => {
+                self.dirty |= self.menu.take().is_some();
                 use wl_pointer::AxisSource;
                 let touch = matches!(source, Some(AxisSource::Finger | AxisSource::Continuous));
                 // The stop frame carries no source on some compositors.
@@ -853,6 +973,10 @@ impl App {
             for (rect, _) in self.hits.areas().filter(|(_, hit)| is_target(hit)) {
                 canvas.stroke_rounded_rect(*rect, (6 * scale) as f32, (2 * scale) as f32, self.colors.folder);
             }
+        }
+
+        if let Some(menu) = &self.menu {
+            menu.draw(&mut canvas, &mut self.fonts, &self.colors, scale, &mut self.hits);
         }
 
         let surface = self.window.wl_surface();
@@ -1286,7 +1410,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         drag: None,
         drop_hover: None,
         dropping: None,
+        menu: None,
+        watcher: None,
+        refresh_due: false,
     };
+    // Without inotify, F5 still works.
+    if let Ok(watcher) = watch::Watcher::new() {
+        let source = Generic::new(watcher.clone(), Interest::READ, Mode::Level);
+        app.watcher = Some(watcher);
+        event_loop.handle().insert_source(source, |_, _, app: &mut App| {
+            app.folder_changed();
+            Ok(PostAction::Continue)
+        })?;
+    }
 
     while !app.exit {
         // Sleep until input arrives; wake once more only to free held buffers.
