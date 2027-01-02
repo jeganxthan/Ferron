@@ -94,6 +94,8 @@ struct Input {
     cursor: usize,
     /// Where live speech is being written.
     heard: Option<std::ops::Range<usize>>,
+    /// Some of it was pasted, so it only runs with Enter.
+    pasted: bool,
 }
 
 impl Input {
@@ -122,6 +124,18 @@ impl Input {
         self.text.insert_str(self.cursor, &text);
         self.cursor += text.len();
         true
+    }
+    /// Adds as much of `text` as fits, on one line.
+    fn paste(&mut self, text: &str) {
+        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut room = MAX_INPUT.saturating_sub(self.text.len()).min(text.len());
+        while !text.is_char_boundary(room) {
+            room -= 1;
+        }
+        text.truncate(room);
+        if self.insert(&text) {
+            self.pasted = true;
+        }
     }
     fn left(&self) -> usize {
         self.text[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i)
@@ -160,6 +174,36 @@ impl Input {
             }
         }
     }
+}
+
+/// Ctrl+V, Ctrl+Shift+V or Shift+Insert.
+fn is_paste(key: Keysym, m: &Modifiers) -> bool {
+    !m.alt && !m.logo && (m.ctrl && matches!(key, Keysym::v | Keysym::V) || m.shift && !m.ctrl && key == Keysym::Insert)
+}
+
+/// Reads the text in the clipboard. `None` if it has none.
+fn clipboard_text() -> std::sync::mpsc::Receiver<Option<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let text = (|| {
+            let mut child = Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut bytes = Vec::new();
+            // More than this does not fit anyway.
+            let read = std::io::Read::read_to_end(&mut std::io::Read::take(child.stdout.take()?, 4 * MAX_INPUT as u64), &mut bytes);
+            let _ = child.kill();
+            let _ = child.wait();
+            read.ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned()).filter(|text| !text.trim().is_empty())
+        })();
+        let _ = tx.send(text);
+    });
+    rx
 }
 
 /// The installed `ferron-ai`, next to this shell when possible.
@@ -450,6 +494,7 @@ pub(super) struct Island {
     compact_drawn: bool,
     copying: Option<(usize, std::sync::mpsc::Receiver<bool>)>,
     copied: Option<(usize, Instant)>,
+    pasting: Option<std::sync::mpsc::Receiver<Option<String>>>,
     pointer: Option<(f64, f64)>,
     /// Where the answer is scrolling to. The view follows it.
     scroll: f32,
@@ -755,6 +800,7 @@ impl ShellApp {
             compact_drawn: false,
             copying: None,
             copied: None,
+            pasting: None,
             pointer: None,
             scroll: 0.,
             question: String::new(),
@@ -786,6 +832,10 @@ impl ShellApp {
             Keysym::Down => island.scroll(SCROLL, &self.island_ai.history),
             Keysym::Page_Up => island.scroll(40. - answer::MAX_VIEW, &self.island_ai.history),
             Keysym::Page_Down => island.scroll(answer::MAX_VIEW - 40., &self.island_ai.history),
+            key if is_paste(key, &island.modifiers) => {
+                island.held = None;
+                island.pasting = Some(clipboard_text());
+            }
             _ => {
                 let dictating = island.input.heard.is_some();
                 island.edit(event);
@@ -998,6 +1048,12 @@ impl ShellApp {
     /// Lets Ferron act on commands before the text is finished.
     fn check_island(&mut self) {
         let Some(island) = self.island.as_mut().filter(|i| !i.closing) else { return };
+        // Copied words may not be the user's own. Nothing in them runs before Enter.
+        if island.input.text.is_empty() {
+            island.input.pasted = false;
+        } else if island.input.pasted {
+            return;
+        }
         let text = &island.input.text;
         let idle = if island.checked.0 != *text {
             island.checked = (text.clone(), Instant::now());
@@ -1022,7 +1078,7 @@ impl ShellApp {
             island.show(Page::Answer, status);
         }
         // Everything was understood and nothing was typed since, so Enter is not needed.
-        if complete && island.input.text == text {
+        if complete && !island.input.pasted && island.input.text == text {
             if island.input.heard.is_some() && self.island_ai.voice.listening() {
                 self.island_ai.voice.command_complete();
             } else {
@@ -1050,6 +1106,23 @@ impl ShellApp {
                 island.held = Some((event, now + Duration::from_millis(32)));
             } else {
                 island.held = Some((event, at));
+            }
+        }
+        if let Some(text) = island.pasting.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            island.pasting = None;
+            if !island.closing {
+                match text {
+                    Some(text) => {
+                        island.notice = None;
+                        // Listening starts again and adds to the pasted text.
+                        if island.input.heard.take().is_some() {
+                            voice.stop_listening();
+                        }
+                        island.input.paste(&text);
+                        island.view.energy = 1.;
+                    }
+                    None => island.notice = Some("There is no text to paste.".into()),
+                }
             }
         }
         if !island.configured || island.waiting {
@@ -1484,6 +1557,19 @@ mod tests {
         assert!(!input.insert("\u{1b}") && !input.insert(&"x".repeat(MAX_INPUT)));
         input.cursor = 0;
         assert_eq!((input.left(), input.word_left()), (0, 0));
+    }
+
+    #[test]
+    fn pastes_one_line_that_waits_for_enter() {
+        let mut input = typed("search for ");
+        input.paste("rust\n  traits\t🦀\n");
+        assert_eq!((input.text.as_str(), input.pasted), ("search for rust traits 🦀", true));
+        input.paste(&"é".repeat(MAX_INPUT));
+        assert!(input.text.len() <= MAX_INPUT && input.text.len() > MAX_INPUT - 2);
+        let (ctrl, shift) = (Modifiers { ctrl: true, ..Default::default() }, Modifiers { shift: true, ..Default::default() });
+        assert!(is_paste(Keysym::v, &ctrl) && is_paste(Keysym::V, &ctrl) && is_paste(Keysym::Insert, &shift));
+        assert!(!is_paste(Keysym::v, &Modifiers::default()) && !is_paste(Keysym::c, &ctrl));
+        assert!(!is_paste(Keysym::v, &Modifiers { ctrl: true, logo: true, ..Default::default() }));
     }
 
     #[test]

@@ -18,8 +18,9 @@ type Result<T> = std::result::Result<T, String>;
 type Key = Option<String>;
 
 const MAX_AUDIO: u64 = 64 << 20;
-/// Helps Whisper spell commands. It says nothing about this computer.
-const HINT: &str = "Open VS Code. Open Brave. Open Firefox in tab 2. Minimize this window. Go to tab 3.";
+/// Helps Whisper spell names. It says nothing about this computer.
+/// Never write a command here: Whisper repeats the hint when it hears only noise, and it would run.
+const HINT: &str = "VS Code, Brave, Firefox, Ferron, workspace, tab.";
 const CARTESIA_VERSION: &str = "2024-11-13";
 
 fn or<'a>(value: &'a str, default: &'a str) -> &'a str {
@@ -165,10 +166,33 @@ pub fn transcribe(engine: &Engine, key: Key, pcm: &[u8], rate: usize) -> Result<
             {"text": "Transcribe this recording. Reply with the spoken words only, or nothing if there are none."},
             {"inlineData": {"mimeType": "audio/wav", "data": BASE64.encode(audio)}},
         ]}]})),
-        _ => form(request, &[("model", model), ("response_format", "json"), ("prompt", HINT)], "file", &audio),
+        _ => {
+            // Only Whisper says how likely it is that nobody spoke.
+            let format = if model.to_lowercase().contains("whisper") { "verbose_json" } else { "json" };
+            form(request, &[("model", model), ("response_format", format), ("prompt", HINT)], "file", &audio)
+        }
     };
     let reply: Value = send(request)?.json().map_err(|_| "Invalid speech response.")?;
-    transcript(provider, &reply).ok_or("The provider returned no text.".into())
+    let text = transcript(provider, &reply).ok_or("The provider returned no text.")?;
+    Ok(if imagined(&text, &reply) { String::new() } else { text })
+}
+
+/// Whether the model made the text up because there was only noise.
+fn imagined(text: &str, reply: &Value) -> bool {
+    let plain = |s: &str| -> String {
+        let s: String = s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let text = plain(text);
+    if text.is_empty() || text.split(' ').count() > 2 && plain(HINT).contains(&text) {
+        return true;
+    }
+    // Measured with Whisper: speech stays below 0.05, noise starts at 0.22 and the words are unsure.
+    let silent = |s: &Value| {
+        let silence = s["no_speech_prob"].as_f64().unwrap_or(0.);
+        silence > 0.85 || silence > 0.2 && s["avg_logprob"].as_f64().is_some_and(|sure| sure < -0.4)
+    };
+    reply["segments"].as_array().is_some_and(|all| !all.is_empty() && all.iter().all(silent))
 }
 
 fn transcript(provider: Provider, reply: &Value) -> Option<String> {
@@ -294,6 +318,29 @@ mod tests {
         assert!(url(Kind::Speak, &engine("https://api.elevenlabs.io", "m", "../../x")).is_err());
         assert!(url(Kind::Speak, &engine("http://x.test/v1", "m", "")).is_err());
         assert!(check(Kind::Speak, &engine("https://api.fish.audio", "s1", ""), None).is_err());
+    }
+
+    #[test]
+    fn noise_never_becomes_a_command() {
+        assert!(crate::live::clauses(HINT).is_empty(), "the hint must not contain a command");
+        let heard = |text: &str, silence: f64, sure: f64| {
+            imagined(text, &json!({"segments": [{"no_speech_prob": silence, "avg_logprob": sure}]}))
+        };
+        for (text, silence, sure) in [
+            (" .", 0.24, -0.56), ("", 0., 0.), (" Thank you.", 0.38, -0.45), (" The", 0.24, -2.48), (" B.", 0.227, -1.09),
+            (" VS Code, Brave, Firefox", 0.05, -0.2), (" Open it", 0.95, -0.1),
+        ] {
+            assert!(heard(text, silence, sure), "{text}");
+        }
+        for (text, silence, sure) in [
+            ("Open Firefox.", 0.01, -0.23), ("Thank you.", 0.046, -0.29), ("VS Code", 0.003, -0.06), ("Open Brave in workspace 2", 0.1, -0.7),
+        ] {
+            assert!(!heard(text, silence, sure), "{text}");
+        }
+        // One spoken part is enough.
+        let mixed = json!({"segments": [{"no_speech_prob": 0.5, "avg_logprob": -1.0}, {"no_speech_prob": 0.01, "avg_logprob": -0.2}]});
+        assert!(!imagined("Hm. Open Firefox.", &mixed));
+        assert!(!imagined("Open Firefox.", &json!({"text": "Open Firefox."})));
     }
 
     #[test]
