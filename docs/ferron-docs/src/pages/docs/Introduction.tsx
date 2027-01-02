@@ -46,6 +46,12 @@ const features = [
     description:
       "Place Calendar and Weather on the desktop or in the notification center, and add optional CPU and RAM usage meters to the top bar.",
   },
+  {
+    number: "07",
+    title: "Ferron AI",
+    description:
+      "Open the top-bar Dynamic Island with Super+Alt to ask questions and follow up. Configure a local or API model in Ferron Settings, with optional voice input and spoken replies.",
+  },
 ];
 
 export default function Introduction() {
@@ -100,6 +106,16 @@ export default function Introduction() {
             src="rustyfiles.png"
             alt="Ferron Files open beside Ferron Desktop & Dock settings on the Ferron desktop"
             caption="Ferron Files running alongside Desktop & Dock settings."
+          />
+          <ScreenshotFigure
+            src="ai-input.png"
+            alt="Ferron AI Dynamic Island ready for a question, with microphone and voice controls"
+            caption="Open Ferron AI from the top bar with Super+Alt. Voice input and spoken replies are optional."
+          />
+          <ScreenshotFigure
+            src="ai-with-reposnse.png"
+            alt="Ferron AI showing an answer and offering a follow-up prompt"
+            caption="Ferron AI displays the answer and lets you continue with a follow-up."
           />
           <ScreenshotFigure
             src="widgets.png"

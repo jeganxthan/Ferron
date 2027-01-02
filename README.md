@@ -103,6 +103,21 @@ the Ferron compositor. Software-only VMs use Cage.
 </p>
 <p align="center"><sub>Calendar and Weather widgets can be placed on the desktop or in the notification center. The Widgets settings page previews each widget and lets you choose where it appears.</sub></p>
 
+Ferron AI lives in the top-bar Dynamic Island. Open it with **Super+Alt** to
+type a question or follow-up; enable the microphone for voice input or the
+speaker to hear replies. Choose and configure a local or API model in Ferron
+Settings → Ferron AI.
+
+<p align="center">
+  <img src="docs/ferron-docs/public/screenshots/ai-input.png" alt="Ferron AI Dynamic Island ready for a question, with microphone and voice controls" width="920">
+</p>
+<p align="center"><sub>Ask Ferron AI from the top bar, with optional voice input and spoken replies.</sub></p>
+
+<p align="center">
+  <img src="docs/ferron-docs/public/screenshots/ai-with-reposnse.png" alt="Ferron AI showing an answer and offering a follow-up prompt" width="920">
+</p>
+<p align="center"><sub>Read an answer and continue the conversation with a follow-up.</sub></p>
+
 <p align="center">
   <img src="docs/ferron-docs/public/screenshots/lockscreen.png" alt="Ferron lock screen showing the clock and PIN or password prompt" width="920">
 </p>

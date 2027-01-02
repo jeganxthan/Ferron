@@ -253,6 +253,51 @@ fn conversational(cmd: &str) -> bool {
     .any(|p| cmd.starts_with(p))
 }
 
+/// Text that can't be meant for the desktop. Only this may reach a chat provider.
+fn talk(text: &str) -> bool {
+    !commandish(text) && !operations::defer(text) && !preview::looks_like_command(text) && mistyped(text).is_none()
+}
+
+/// "Clsoe" has the letters of "close", so it is a command and no conversation.
+fn mistyped(text: &str) -> Option<String> {
+    let sorted = |w: &str| {
+        let mut letters: Vec<char> = w.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    let (first, rest) = text.split_once(' ')?;
+    ["open", "launch", "start", "close", "focus", "switch", "minimize", "maximize", "restore", "fullscreen", "move"]
+        .iter()
+        .find(|verb| **verb != first && verb.starts_with(&first[..first.chars().next().map_or(0, char::len_utf8)]) && sorted(verb) == sorted(first))
+        .map(|verb| format!("{verb} {rest}"))
+}
+
+/// Answers greetings without a model, also "hiii" and "good morningg".
+fn small_talk(text: &str, name: Option<&str>) -> Option<String> {
+    let mut short = text.replace([',', '!', '.'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut last = None;
+    short.retain(|c| last.replace(c) != Some(c));
+    // Doubled letters are gone here, so "hello" is "helo".
+    let short = [" ferron", " feron", " aether", " there", " buddy", " bro"]
+        .iter()
+        .find_map(|end| short.strip_suffix(end))
+        .unwrap_or(&short);
+    let hello = |greeting: &str| match name {
+        Some(name) => format!("{greeting}, {name}! What can I help you with?"),
+        None => format!("{greeting}! What can I help you with?"),
+    };
+    Some(match short {
+        "hi" | "hey" | "helo" | "hlo" | "halo" | "hai" | "hy" | "yo" | "hola" | "sup" | "greetings" | "namaste" | "vanakam" => hello("Hi"),
+        "god morning" | "morning" => hello("Good morning"),
+        "god afternon" => hello("Good afternoon"),
+        "god evening" => hello("Good evening"),
+        "god night" => "Good night!".into(),
+        "bye" | "god bye" | "godbye" | "bye bye" | "se you" | "se ya" => "Goodbye!".into(),
+        "thanks" | "thank you" | "thanks a lot" | "thank you so much" | "thx" | "ty" => "You're welcome!".into(),
+        _ => return None,
+    })
+}
+
 impl Chat {
     /// Runs the commands that are already clear in an unfinished text.
     fn live(&mut self, d: &mut impl Desktop, text: &str, idle: bool) -> Result<Live> {
@@ -689,18 +734,18 @@ impl Chat {
                 ));
             }
         }
+        if let Some(reply) = small_talk(cmd.trim_end_matches('?'), self.name.as_deref()) {
+            return Ok(reply);
+        }
         match plain {
             "what is my name"|"whats my name"|"what's my name"|"who am i"|"do you remember my name"|"do you know my name" =>
                 return Ok(self.name.as_ref().map_or_else(||"You haven’t told me your name in this chat yet.".into(),|name|format!("Your name is {name}."))),
             "forget my name" => { self.name=None;return Ok("I’ve forgotten your name.".into()); }
             "help" => return Ok(HELP.into()),
             "help me" | "can you help me" | "could you help me" | "can you help" | "please help me" | "i need help" => return Ok("Of course. What would you like to do? I can explain a topic, scan an app, or arrange your windows.".into()),
-            "hi" | "hey" | "hello" | "helo" | "hi ferron" | "hello ferron" => {
-                if let Some(name)=&self.name{return Ok(format!("Hi, {name}! What can I help you with?"));}
-                return Ok("Hi! What can I help you with?".into());
-            }
             "how are you" => return Ok("I'm ready to help. What would you like to do?".into()),
-            "thanks" | "thank you" => return Ok("You're welcome!".into()),
+            // In a conversation these answer the last question.
+            "ok" | "okk" | "okay" | "no" | "nope" if !self.talking => return Ok("Okay.".into()),
             "what can you do" | "what can you do for me" | "what are your capabilities" | "how can you help me" | "what can you help me with" =>
                 return Ok("I can open apps, list windows, minimize or restore them, and switch between tiled, floating and fullscreen modes. Try “Open Firefox”, then “Minimize it”.".into()),
             "what model are you using" | "which model are you using" => return crate::conversation::description(),
@@ -732,8 +777,11 @@ impl Chat {
             }
             _ => {}
         }
-        if let Some(("pen" | "oen" | "opne", name)) = cmd.split_once(' ') {
+        if let Some(("pen" | "oen", name)) = cmd.split_once(' ') {
             return Ok(format!("Did you mean “open {name}”?"));
+        }
+        if let Some(command) = mistyped(cmd) {
+            return Ok(format!("Did you mean “{command}”?"));
         }
         let polite = ["can you ", "could you ", "would you "]
             .iter()
@@ -796,11 +844,12 @@ impl Chat {
         if phrase.split(' ').any(|word| word == "it") {
             self.find_last(d)?;
         }
-        // "And in python?" or "make it shorter" continue an answer. Anything that could be meant
-        // for the desktop stays on this computer.
-        if self.talking && !legacy && !commandish(greeting) && !operations::defer(text)
-            && (phrase.starts_with("make it ") || !preview::looks_like_command(phrase))
-        {
+        // Everything that can't be meant for the desktop is conversation, such as "tell a joke"
+        // or "and in python?". "Make it shorter" only continues an answer.
+        let shorter = self.talking && phrase.starts_with("make it ") && !commandish(greeting) && !operations::defer(text);
+        let window = window_names::focus_query(phrase).is_some()
+            || !self.talking && !matches!(follow_up(phrase, self.last), Ok(None));
+        if talk(phrase) && talk(greeting) && !window || shorter {
             return self.ask(text);
         }
         let action = if let Some(a) = follow_up(phrase, self.last)? {
@@ -1001,7 +1050,17 @@ mod tests {
             ("can you help me?", "Of course"),
             ("help me", "Of course"),
             ("please help me?", "Of course"),
-            ("random words", "I’m not sure"),
+            ("hii", "Hi!"),
+            ("Hiii!!", "Hi!"),
+            ("heyyy", "Hi!"),
+            ("helloo ferron", "Hi!"),
+            ("yo", "Hi!"),
+            ("hi there", "Hi!"),
+            ("good morningg", "Good morning!"),
+            ("thankss", "You're welcome"),
+            ("byee", "Goodbye"),
+            ("okk", "Okay"),
+            ("clsoe firefox", "Did you mean “close firefox”"),
             ("helo what is your name", "I'm Aether"),
             ("how are you?", "I'm ready"),
             ("oen firefox", "Did you mean"),
@@ -1020,6 +1079,15 @@ mod tests {
                     .unwrap()
                     .starts_with(expected)
             );
+        }
+    }
+    #[test]
+    fn everything_but_commands_is_conversation() {
+        for text in ["nice", "tell a joke", "i am bored", "blood language", "lunch ideas", "you are funny", "no not that"] {
+            assert!(talk(text), "{text}");
+        }
+        for text in ["close", "firefox window", "clsoe firefox", "shutdown", "show desktop", "make it bigger", "terminal", "my password"] {
+            assert!(!talk(text), "{text}");
         }
     }
     #[test]

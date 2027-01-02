@@ -7,7 +7,7 @@ use ferron_ui::{
     glass::GlassMode,
 };
 
-use super::quick::{RecordFps, RecordQuality, RecordResolution};
+use super::quick::{RecordAudio, RecordFps, RecordQuality, RecordResolution};
 use crate::{
     bar::components::wifi::{self, WifiInfo},
     clients::{bluetooth::BluetoothState, media::MediaInfo},
@@ -16,7 +16,7 @@ use crate::{
 const POPUP_OUTER_PAD: i32 = 4;
 
 pub const PICKER_SIZE: (i32, i32) = (344, 188);
-pub const RECORD_PICKER_SIZE: (i32, i32) = (344, 286);
+pub const RECORD_PICKER_SIZE: (i32, i32) = (344, 318);
 
 pub fn picker_size(state: super::quick::State) -> (i32, i32) {
     if state.recorder.is_some() {
@@ -182,7 +182,7 @@ pub fn cancel_record_at(x: f64, y: f64) -> bool {
     hit(x, y, 112, 146, 120, 36)
 }
 pub fn cancel_record_picker_at(x: f64, y: f64) -> bool {
-    hit(x, y, 112, 248, 120, 34)
+    hit(x, y, 112, 280, 120, 34)
 }
 pub fn setup_copy_command_at(x: f64, y: f64) -> bool {
     hit(x, y, 16, 72, 152, 68)
@@ -215,6 +215,14 @@ pub fn record_fps_at(x: f64, y: f64) -> Option<RecordFps> {
         0 => Some(RecordFps::Fps30),
         1 => Some(RecordFps::Fps60),
         2 => Some(RecordFps::Fps120),
+        _ => None,
+    }
+}
+
+pub fn record_audio_at(x: f64, y: f64) -> Option<RecordAudio> {
+    match option_pill_index(x, y, 250)? {
+        0 => Some(RecordAudio::Desktop),
+        1 => Some(RecordAudio::Off),
         _ => None,
     }
 }
@@ -491,7 +499,7 @@ pub fn draw_popup_with_audio(
             (
                 "Quality",
                 154,
-                ["Fast", "High", "Ultra"],
+                &["Fast", "High", "Ultra"][..],
                 match opts.quality {
                     RecordQuality::Fast => 0,
                     RecordQuality::High => 1,
@@ -501,7 +509,7 @@ pub fn draw_popup_with_audio(
             (
                 "FPS",
                 186,
-                ["30", "60", "120"],
+                &["30", "60", "120"][..],
                 match opts.fps {
                     RecordFps::Fps30 => 0,
                     RecordFps::Fps60 => 1,
@@ -511,12 +519,18 @@ pub fn draw_popup_with_audio(
             (
                 "Size",
                 218,
-                ["Native", "1080p", "720p"],
+                &["Native", "1080p", "720p"][..],
                 match opts.resolution {
                     RecordResolution::Native => 0,
                     RecordResolution::P1080 => 1,
                     RecordResolution::P720 => 2,
                 },
+            ),
+            (
+                "Audio",
+                250,
+                &["Desktop", "Off"][..],
+                usize::from(opts.audio == RecordAudio::Off),
             ),
         ];
         let row_label_font = px(12) as u16;
@@ -531,7 +545,7 @@ pub fn draw_popup_with_audio(
                 muted,
                 row_label,
             );
-            for (idx, (&pill_x, label)) in OPTION_PILL_XS.iter().zip(labels).enumerate() {
+            for (idx, (&pill_x, label)) in OPTION_PILL_XS.iter().zip(labels.iter().copied()).enumerate() {
                 let pill = card(pill_x, row_y, OPTION_PILL_W, OPTION_PILL_H);
                 let active = idx == selected;
                 cv.fill_rounded_rect(pill, 7. * scale, if active { blue } else { off });
@@ -543,7 +557,7 @@ pub fn draw_popup_with_audio(
         }
         let font = px(13) as u16;
         let left = (cv.w - fonts.measure(font, "Cancel").0) / 2;
-        fonts.draw(cv, left, px(269), font, text, "Cancel");
+        fonts.draw(cv, left, px(301), font, text, "Cancel");
         return;
     }
     draw_control_card(cv, theme, card(12, 12, 156, 156), scale);
@@ -1271,7 +1285,11 @@ mod tests {
         assert!(full_screen_record_at(92., 93.));
         assert!(region_record_at(252., 93.));
         assert!(cancel_record_at(172., 162.));
-        assert!(cancel_record_picker_at(172., 265.));
+        assert!(cancel_record_picker_at(172., 297.));
+        assert!(!cancel_record_picker_at(139., 262.));
+        assert_eq!(record_audio_at(139., 262.), Some(RecordAudio::Desktop));
+        assert_eq!(record_audio_at(213., 262.), Some(RecordAudio::Off));
+        assert_eq!(record_audio_at(287., 262.), None);
         assert!(!region_record_at(172., 93.));
         assert!(!full_screen_record_at(172., 93.));
         assert_eq!(record_quality_at(139., 166.), Some(RecordQuality::Fast));

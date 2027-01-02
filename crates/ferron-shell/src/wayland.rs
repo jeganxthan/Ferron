@@ -2570,6 +2570,11 @@ impl PointerHandler for ShellApp {
                                     self.mark_all_dirty();
                                     continue;
                                 }
+                                if let Some(audio) = settings::record_audio_at(x, y) {
+                                    self.quick.state.record_settings.audio = audio;
+                                    self.mark_all_dirty();
+                                    continue;
+                                }
                                 if let Some(resolution) = settings::record_resolution_at(x, y) {
                                     self.quick.state.record_settings.resolution = resolution;
                                     self.mark_all_dirty();

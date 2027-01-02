@@ -87,7 +87,15 @@ impl RecordResolution {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordAudio {
+    #[default]
+    Desktop,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RecordOptions {
+    pub audio: RecordAudio,
     pub quality: RecordQuality,
     pub fps: RecordFps,
     pub resolution: RecordResolution,
@@ -582,6 +590,44 @@ fn detect_slurp() -> bool {
     find_executable_in("slurp", &local_bin, path_env.as_deref()).is_some()
 }
 
+// PulseAudio and PipeWire-Pulse expose one monitor per output. Never use
+// the default capture source here: that is normally the microphone.
+fn monitor_name(sink: &str, sources: &str) -> Option<String> {
+    let sink = sink.trim();
+    if sink.is_empty() {
+        return None;
+    }
+    let monitor = format!("{sink}.monitor");
+    sources.lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(monitor.as_str()))
+        .then_some(monitor)
+}
+
+fn desktop_monitor() -> io::Result<String> {
+    let query = |args: &[&str]| {
+        run("pactl", args).map_err(|_| io::Error::other(
+            "Desktop audio needs pactl and PulseAudio or PipeWire-Pulse. Choose Audio → Off to record silently.",
+        ))
+    };
+    let sink = query(&["get-default-sink"])?;
+    let sources = query(&["list", "short", "sources"])?;
+    monitor_name(&sink, &sources).ok_or_else(|| io::Error::other(
+        "No monitor for the selected sound output. Check the output or choose Audio → Off.",
+    ))
+}
+
+fn add_desktop_audio(cmd: &mut Command, backend: RecorderBackend, monitor: &str) {
+    match backend {
+        RecorderBackend::WlScreenrec => {
+            cmd.args(["--audio", "--audio-device", monitor]);
+        }
+        RecorderBackend::WfRecorder => {
+            // wf-recorder requires the optional device argument on the same token.
+            cmd.arg(format!("--audio={monitor}"));
+        }
+    }
+}
+
 fn build_recorder_command(
     backend: RecorderBackend,
     binary: &Path,
@@ -736,6 +782,9 @@ fn record(
     // Let the control panel close before the first frame.
     if stop.recv_timeout(Duration::from_millis(300)) != Err(mpsc::RecvTimeoutError::Timeout) {
         return Ok(None);
+    }
+    if options.audio == RecordAudio::Desktop {
+        add_desktop_audio(&mut cmd, backend, &desktop_monitor()?);
     }
     let mut child = cmd
         .spawn()
@@ -907,7 +956,8 @@ mod tests {
     use super::{
         BluetoothCommand, BluetoothEvent, BluetoothState, Controls, RecordFps, RecordOptions,
         RecordQuality, RecordResolution, RecorderBackend, State, ThemeKind, Update,
-        build_recorder_command, detect_recorder_in, mp4_is_complete, parse_geometry,
+        RecordAudio, add_desktop_audio, build_recorder_command, detect_recorder_in, monitor_name,
+        mp4_is_complete, parse_geometry,
         recording_saved, stop_recorder_child_with_timeouts, window_mode,
     };
     use std::{
@@ -1019,6 +1069,25 @@ mod tests {
     }
 
     #[test]
+    fn desktop_audio_uses_only_the_selected_output_monitor() {
+        assert_eq!(RecordOptions::default().audio, RecordAudio::Desktop);
+        let sources = "1 mic module
+2 hdmi.monitor module
+3\tspeakers.monitor\tmodule";
+        assert_eq!(monitor_name("speakers", sources).as_deref(), Some("speakers.monitor"));
+        assert_eq!(monitor_name("headset", sources), None);
+        assert_eq!(monitor_name("", sources), None);
+        for (backend, expected) in [
+            (RecorderBackend::WlScreenrec, vec!["--audio", "--audio-device", "speakers.monitor"]),
+            (RecorderBackend::WfRecorder, vec!["--audio=speakers.monitor"]),
+        ] {
+            let mut cmd = std::process::Command::new(backend.name());
+            add_desktop_audio(&mut cmd, backend, "speakers.monitor");
+            assert!(cmd.get_args().eq(expected.into_iter().map(std::ffi::OsStr::new)));
+        }
+    }
+
+    #[test]
     fn build_recorder_command_formats_args_for_each_backend() {
         let wl_cmd = build_recorder_command(
             RecorderBackend::WlScreenrec,
@@ -1027,6 +1096,7 @@ mod tests {
             Some("eDP-1"),
             None,
             RecordOptions {
+                audio: RecordAudio::Off,
                 quality: RecordQuality::Fast,
                 fps: RecordFps::Fps30,
                 resolution: RecordResolution::P1080,
@@ -1063,6 +1133,7 @@ mod tests {
             None,
             None,
             RecordOptions {
+                audio: RecordAudio::Off,
                 quality: RecordQuality::Ultra,
                 fps: RecordFps::Fps60,
                 resolution: RecordResolution::Native,
@@ -1104,6 +1175,7 @@ mod tests {
             None,
             Some("10,20 640x480"),
             RecordOptions {
+                audio: RecordAudio::Off,
                 quality: RecordQuality::High,
                 fps: RecordFps::Fps60,
                 resolution: RecordResolution::P720,
