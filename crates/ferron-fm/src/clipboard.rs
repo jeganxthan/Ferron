@@ -131,7 +131,7 @@ pub fn parse(list: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn decode(bytes: &[u8]) -> OsString {
+pub fn decode(bytes: &[u8]) -> OsString {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {

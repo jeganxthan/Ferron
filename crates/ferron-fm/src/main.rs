@@ -6,9 +6,11 @@ mod menu;
 mod format;
 mod model;
 mod ops;
+mod paste;
 mod places;
 mod sizes;
 mod theme;
+mod undo;
 mod usage;
 mod view;
 mod watch;
@@ -66,6 +68,7 @@ const WHEEL_ROWS: f64 = 3.0;
 const RECHECK_AFTER: Duration = Duration::from_secs(60);
 /// Seconds for which a stopped "Calculate size" can be carried on.
 const RESUME_COUNT: u64 = 600;
+const UNDO_STEPS: usize = 30;
 
 // Linux input button codes.
 const BTN_LEFT: u32 = 0x110;
@@ -104,11 +107,15 @@ struct Done {
     error: Option<String>,
     /// What to say when it worked.
     note: Option<String>,
+    /// How to take it back.
+    undo: Option<undo::Step>,
+    /// Names are taken: ask before going on.
+    ask: Option<paste::Transfer>,
 }
 
 impl Done {
     fn from(result: io::Result<()>) -> Self {
-        Self { select: None, moved: Vec::new(), created: None, error: result.err().map(|e| e.to_string()), note: None }
+        Self { select: None, moved: Vec::new(), created: None, error: result.err().map(|e| e.to_string()), note: None, undo: None, ask: None }
     }
 }
 
@@ -189,6 +196,7 @@ struct App {
     sizes_for: Option<PathBuf>,
     /// Threads counting folders.
     workers: Vec<JoinHandle<()>>,
+    history: Vec<undo::Step>,
     /// When each folder's sizes were last brought up to date.
     checked: HashMap<PathBuf, Instant>,
     usage: Option<usage::Session>,
@@ -548,8 +556,10 @@ impl App {
                 if let Some(watcher) = &mut self.watcher {
                     watcher.watch(&self.browser.dir);
                 }
-                // A menu must not act on other files than it was opened on.
-                if changed || before.is_some_and(|b| b != self.browser.selection()) {
+                // A menu must not act on other files than it was opened on. A
+                // question about a paste does not depend on the selection.
+                let asking = self.menu.as_ref().is_some_and(menu::Menu::is_question);
+                if changed || !asking && before.is_some_and(|b| b != self.browser.selection()) {
                     self.menu = None;
                 }
                 if changed {
@@ -684,6 +694,12 @@ impl App {
                 }
             }
         }
+        if let Some(step) = done.undo {
+            self.history.push(step);
+            if self.history.len() > UNDO_STEPS {
+                self.history.remove(0);
+            }
+        }
         if let Some(error) = done.error {
             self.notice = Some((error, true));
         } else if let Some(note) = done.note {
@@ -706,6 +722,9 @@ impl App {
         self.dirty = true;
         // Closing was waiting for this.
         self.exit |= self.closing;
+        if let Some(transfer) = done.ask.filter(|_| !self.closing) {
+            self.ask_about_clash(transfer);
+        }
     }
 
     fn close(&mut self) {
@@ -754,7 +773,11 @@ impl App {
                 }
                 Ok(clipboard::Content::Image(mime)) => {
                     return match clipboard::save_image(&into, &mime) {
-                        Ok(path) => Done { select: Some(path), ..Done::from(Ok(())) },
+                        Ok(path) => Done {
+                            undo: Some(undo::Step::Added(vec![path.clone()])),
+                            select: Some(path),
+                            ..Done::from(Ok(()))
+                        },
                         Err(e) => Done::from(Err(e)),
                     };
                 }
@@ -767,7 +790,7 @@ impl App {
                     None => return Done::from(Err(e)),
                 },
             };
-            paste_files(&paths, &into, moving, cancel, progress)
+            paste::Transfer { paths, into, moving, announce: false }.run(None, cancel, progress)
         });
     }
 
@@ -777,7 +800,52 @@ impl App {
             return;
         }
         let label = format!("Trashing {}", describe(&paths));
-        self.start(label, false, move |_, _| Done::from(ops::trash(&paths)));
+        self.start(label, false, move |_, _| {
+            let mut done = Done::from(ops::trash(&paths));
+            // Some may have gone even if others failed.
+            let gone: Vec<PathBuf> = paths.into_iter().filter(|p| p.symlink_metadata().is_err()).collect();
+            done.undo = (!gone.is_empty()).then_some(undo::Step::Trashed(gone));
+            done
+        });
+    }
+
+    fn in_trash(&self) -> bool {
+        self.browser.dir == undo::trash_folder(&self.home)
+    }
+
+    fn restore(&mut self) {
+        let items = self.browser.selection();
+        if items.is_empty() || !self.in_trash() {
+            return;
+        }
+        let label = format!("Restoring {}", describe(&items));
+        self.start(label, false, move |_, _| {
+            let (restored, result) = undo::restore(&items);
+            let mut done = Done::from(result);
+            if done.error.is_none() {
+                done.note = Some(format!("Restored {}", describe(&items)));
+            }
+            done.undo = (!restored.is_empty()).then_some(undo::Step::Restored(restored));
+            done
+        });
+    }
+
+    fn undo(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(step) = self.history.pop() else {
+            self.notice = Some(("Nothing to undo".into(), false));
+            self.dirty = true;
+            return;
+        };
+        self.start("Undoing".into(), true, move |cancel, _| {
+            let mut done = Done::from(undo::run(step, cancel));
+            if done.error.is_none() {
+                done.note = Some("Undone".into());
+            }
+            done
+        });
     }
 
     fn new_folder(&mut self) {
@@ -786,7 +854,12 @@ impl App {
         }
         let dir = self.browser.dir.clone();
         self.start("Making a folder".into(), false, move |_, _| match ops::new_folder(&dir) {
-            Ok(path) => Done { select: Some(path.clone()), created: Some(path), ..Done::from(Ok(())) },
+            Ok(path) => Done {
+                undo: Some(undo::Step::Added(vec![path.clone()])),
+                select: Some(path.clone()),
+                created: Some(path),
+                ..Done::from(Ok(()))
+            },
             Err(e) => Done::from(Err(e)),
         });
     }
@@ -814,7 +887,11 @@ impl App {
             return;
         }
         self.start("Renaming".into(), false, move |_, _| match ops::rename(&path, &field.text) {
-            Ok(to) => Done { select: Some(to), ..Done::from(Ok(())) },
+            Ok(to) => Done {
+                undo: Some(undo::Step::Moved(vec![(path, to.clone())])),
+                select: Some(to),
+                ..Done::from(Ok(()))
+            },
             Err(e) => Done::from(Err(e)),
         });
     }
@@ -883,6 +960,7 @@ impl App {
             Keysym::u if ctrl => return self.open_usage(),
             Keysym::n if ctrl && shift => return self.new_folder(),
             Keysym::a if ctrl => self.browser.select_all(),
+            Keysym::z if ctrl && !repeat => return self.undo(),
             Keysym::Left if alt => return self.navigate(Browser::go_back),
             Keysym::Right if alt => return self.navigate(Browser::go_forward),
             Keysym::Up if alt => return self.navigate(Browser::go_parent),
@@ -894,6 +972,9 @@ impl App {
             Keysym::x if ctrl => return self.take_clip(true),
             // Not on repeat: a held key must not act on file after file.
             Keysym::v if ctrl && !repeat => return self.paste(),
+            Keysym::Delete if !repeat && !ctrl && !alt && self.in_trash() => {
+                self.notice = Some(("Already in the Trash. Right-click to restore.".into(), false));
+            }
             Keysym::Delete if !repeat && !ctrl && !alt => return self.trash(),
             Keysym::F2 => return self.start_rename(),
             Keysym::space if ctrl => return self.calculate_size(self.browser.selected),
@@ -1115,44 +1196,6 @@ impl App {
         // SAFETY: only returns free heap pages to the kernel.
         unsafe { libc::malloc_trim(0) };
     }
-}
-
-fn paste_files(
-    paths: &[PathBuf],
-    into: &Path,
-    moving: bool,
-    cancel: &AtomicBool,
-    progress: &mut dyn FnMut(u64),
-) -> Done {
-    let mut done = Done::from(Ok(()));
-    let mut before = 0;
-    for (i, from) in paths.iter().enumerate() {
-        let mut item = 0;
-        let result = if cancel.load(Ordering::Relaxed) {
-            Err(io::Error::other("Cancelled"))
-        } else {
-            ops::transfer(from, into, moving, cancel, &mut |bytes| {
-                item = bytes;
-                progress(before + bytes);
-            })
-        };
-        before += item;
-        match result {
-            Ok(to) => {
-                done.select = Some(to);
-                if moving {
-                    done.moved.push(from.clone());
-                }
-            }
-            // Stop at the first failure and say how far it got.
-            Err(e) => {
-                let name = describe(std::slice::from_ref(from));
-                done.error = Some(format!("{name}: {e} ({i} of {} done)", paths.len()));
-                break;
-            }
-        }
-    }
-    done
 }
 
 /// Reports the finished size of each of `roots`, then caches all of it.
@@ -1571,6 +1614,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rechecking: Arc::default(),
         sizes_for: None,
         checked: HashMap::new(),
+        history: Vec::new(),
         workers: Vec::new(),
         home,
         hits: view::Hits::default(),

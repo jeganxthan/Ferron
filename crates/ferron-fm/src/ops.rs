@@ -237,6 +237,22 @@ pub fn transfer(
     Ok(to)
 }
 
+/// Moves `from` to exactly `to`, failing if something is there.
+pub fn move_to(from: &Path, to: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    match rename_noreplace(from, to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+        result => return result,
+    }
+    let meta = from.symlink_metadata()?;
+    let node = create(from, to, &meta)?;
+    let mut job = Job { cancel, copied: 0, progress: &mut |_| {} };
+    if let Err(e) = fill(node, from, to, &meta, &mut job) {
+        let _ = remove(to);
+        return Err(e);
+    }
+    remove(from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

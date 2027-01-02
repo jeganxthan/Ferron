@@ -20,7 +20,8 @@ use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_client::protocol::{wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use crate::{App, Done, Message, clipboard, describe, paste_files, view};
+use crate::paste::Transfer;
+use crate::{App, Done, Message, clipboard, describe, view};
 
 const FILES: &str = "text/uri-list";
 /// How far the pointer moves, button held, before it is a drag and not a click.
@@ -147,12 +148,8 @@ impl App {
             let device = |p: Option<&std::path::Path>| p.and_then(|p| fs::metadata(p).ok()).map(|m| m.dev());
             // As other file managers do: move within a drive, copy across drives.
             let moving = !copy && device(paths[0].parent()) == device(Some(&into));
-            let mut done = paste_files(&paths, &into, moving, cancel, progress);
+            let mut done = Transfer { paths, into, moving, announce: true }.run(None, cancel, progress);
             done.select = None;
-            if done.error.is_none() {
-                let verb = if moving { "Moved" } else { "Copied" };
-                done.note = Some(format!("{verb} {} to {}", describe(&paths), into.display()));
-            }
             done
         });
     }
@@ -165,7 +162,9 @@ impl App {
         }
         let paths = list.map(|l| clipboard::parse(&l));
         self.start("Copying".into(), true, move |cancel, progress| match paths {
-            Ok(paths) if !paths.is_empty() => paste_files(&paths, &into, false, cancel, progress),
+            Ok(paths) if !paths.is_empty() => {
+                Transfer { paths, into, moving: false, announce: false }.run(None, cancel, progress)
+            }
             Ok(_) => Done::from(Err(io::Error::other("Only local files can be dropped here"))),
             Err(e) => Done::from(Err(e)),
         });

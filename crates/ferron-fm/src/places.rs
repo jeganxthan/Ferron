@@ -24,6 +24,10 @@ pub fn load(home: &Path) -> Sections {
     let mut pinned = bookmarks(&read(home.join(".config/gtk-3.0/bookmarks")));
     // Desktops often bookmark the standard folders, which are listed already.
     pinned.retain(|pin| places.iter().all(|p| p.path != pin.path));
+    let trash = crate::undo::trash_folder(home);
+    if trash.is_dir() {
+        places.push(Place { label: "Trash".into(), path: trash });
+    }
     let drives = drives(&read("/proc/self/mounts".into()));
     [("Places", places), ("Pinned", pinned), ("Drives", drives)]
         .into_iter()
